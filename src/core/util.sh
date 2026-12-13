@@ -76,3 +76,5 @@ take_lock() {   # путь замка, о чём говорить человек
     return 0
 }
 
+LIST_LOCK=/var/run/byway-lists.lock
+

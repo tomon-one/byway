@@ -33,7 +33,6 @@ dns\tok\tотвечает\n	dns\tok\tanswers\n
 ещё запускается	still starting
 \n  \033[2mEnter — назад\033[0m	\n  \033[2mEnter — back\033[0m
 \n  \033[1;32mприменено\033[0m — движок стартует до 15 секунд\n	\n  \033[1;32mapplied\033[0m — the engine needs up to 15 seconds to start\n
-\n  \033[1;31mне применилось\033[0m — работает прежняя настройка\n	\n  \033[1;31mnot applied\033[0m — the previous settings stay in effect\n
 подключение не настроено\n	no connection is set up\n
 пока пусто\n	empty so far\n
 пусто\n	empty\n
@@ -70,7 +69,6 @@ dns\tok\tотвечает\n	dns\tok\tanswers\n
   \033[1;31mключ не разобран\033[0m, вот что говорит проверка:\n\n	  \033[1;31mkey not parsed\033[0m, here is what the check says:\n\n
   Сейчас: \033[1m%s\033[0m\n\n	  Now: \033[1m%s\033[0m\n\n
   Через VPN пойдёт весь трафик, включая загрузки и обновления.\n	  All traffic will go through the VPN, downloads and updates included.\n
-  доменов %s, подсетей %s\n\n	  %s domains, %s subnets\n\n
   Туннеля не станет, интернет продолжит работать напрямую.\n	  The tunnel will be gone, the internet keeps working directly.\n
 \n  автозапуск выключен\n	\n  autostart off\n
 \n  автозапуск включён\n	\n  autostart on\n
@@ -117,7 +115,6 @@ mux отключён: у транспорта %s своё мультиплекс
 byway export [файл] [--with-key]	byway export [file] [--with-key]
 сюда писать нельзя: системные каталоги закрыты	cannot write there: system directories are closed
 выгружено: %s (%s байт)	exported: %s (%s bytes)
-ключ не записан — файл можно показывать кому угодно	the key was not written — this file is safe to show
 в файле лежит ключ от VPN — никуда не выкладывать	the file holds the VPN key — do not publish it anywhere
 byway import ФАЙЛ [--no-key]	byway import FILE [--no-key]
 byway import ФАЙЛ [--no-key] — файл от byway export	byway import FILE [--no-key] — a file made by byway export
@@ -286,7 +283,6 @@ GitHub ответил «слишком часто спрашиваете» -- п
 GitHub ответил %s, но версии в ответе нет	GitHub answered %s, but there is no version in the answer
 адрес сервера %s не разрешился — без него DNS через туннель не собрать (запросы к серверу ушли бы в сам туннель); проверить интернет и DNS роутера	the server address %s did not resolve — DNS through the tunnel cannot be set up without it (lookups for the server would go into the tunnel itself); check the router's internet and DNS
 «не пускать мимо VPN»: не найден каталог конфигов dnsmasq — домены закрыть нечем	"no traffic outside the VPN": dnsmasq config directory not found — no way to block the domains
-«не пускать мимо VPN»: dnsmasq не принял список — домены остались ОТКРЫТЫМИ	"no traffic outside the VPN": dnsmasq refused the list — the domains stay OPEN
 направления %s со своим выходом\n	routes with their own exit: %s\n
 направление «%s»: ключа с меткой «%s» нет	route "%s": there is no key labelled "%s"
 выбрать существующий ключ либо убрать направление	pick a key that exists, or remove the route
@@ -443,6 +439,7 @@ VPN для программ на роутере работает по домен
 без ярлыка	no label
 IPv6 поднят и заворачивается наравне с IPv4	IPv6 is up and goes through the tunnel alongside IPv4
 IPv6 включён в настройках, но правила для него в ядре нет	IPv6 is enabled in the settings, but there is no rule for it in the kernel
+IPv6 включён, но локальный маршрут перехвата отсутствует	IPv6 is enabled, but the local interception route is missing
 ключей для автовыбора: %s	keys for auto-select: %s
 подсети списка: %s адресов, крупнейший блок /%s	list subnets: %s addresses, largest block /%s
 self_mark %s пересекается битами с mark %s	self_mark %s shares bits with mark %s
@@ -536,6 +533,7 @@ GitHub не ответил — номер свежей версии неизве
 автовыбор из %s	auto-select from %s
 сборка конфига	config build
 настройка перехвата	interception setup
+запись списков	list save
 язык: %s	language: %s
   сменить: byway lang ru | en	  change: byway lang ru | en
 непонятный язык «%s» — нужен ru или en	unknown language "%s" — use ru or en
@@ -642,7 +640,6 @@ Xray %s уже лежит рядом — переключение без заг�
 копии прежней версии нет	there is no copy of the previous version
 откат не удался -- копия в %s	rollback failed -- the copy is in %s
 откат лёг не целиком -- копия в %s	rollback was only partly applied -- the copy is in %s
-прежняя версия возвращена	the previous version is restored
 автообновление: ОТКАТ НЕ УДАЛСЯ -- копия в %s, вернуть: byway update --rollback	auto-update: ROLLBACK FAILED -- the copy is in %s, restore with: byway update --rollback
 header и seed у mkcp удалены в Xray-core с 26.1.31 и в конфиг не пишутся: сервер с маскировкой mKCP не ответит; замена на сервере и в ключе — finalmask (mkcp-original, mkcp-aes128gcm)	header and seed of mkcp were removed in Xray-core 26.1.31 and are not written to the config: a server with mKCP obfuscation will not answer; the replacement on the server and in the key is finalmask (mkcp-original, mkcp-aes128gcm)
 непонятная версия «%s»	unclear version "%s"
@@ -737,7 +734,6 @@ dns_route=%s не понят — DNS идёт напрямую; допустим
 Связи с сервером VPN нет: ключ вставлен не целиком, устарел, или сервер выключен либо заблокирован. Проверить ключ: byway probe; если «НЕ РАБОТАЕТ», возьмите свежий ключ у сервиса VPN и впишите: byway key 'ССЫЛКА'.	No link to the VPN server: the key is incomplete or out of date, or the server is down or blocked. Check the key: byway probe; if it says DOES NOT WORK, get a fresh key from the VPN service and set it: byway key 'LINK'.
 Сервер отвечает, но трафик через него не идёт. Чаще всего ключ устарел или в нём ошибка: byway probe, при неудаче — новый ключ: byway key 'ССЫЛКА'.	The server answers, but traffic does not get through it. Most often the key is out of date or has a mistake: byway probe, and if it fails — a new key: byway key 'LINK'.
 нужна ссылка: byway key 'vless://…' — в одинарных кавычках, иначе оболочка обрежет её на знаке &	a link is needed: byway key 'vless://…' — in single quotes, otherwise the shell cuts it at the & sign
-ключ не задан — вписать: byway key 'ССЫЛКА'	no key set — set one: byway key 'LINK'
 ключ %s	key %s
 Связь с VPN	Link to the VPN
 Трафик через VPN	Traffic through the VPN
@@ -919,11 +915,11 @@ DNS: нет ответа для %s	DNS: no answer for %s
 на флеше нет места на копию для отката — настройки из файла не приняты, прежние на месте	no room on the flash for a rollback copy: settings from the file are not accepted, the old ones stay
 на флеше нет места: настройки из файла не приняты, прежние на месте	no room on the flash: settings from the file are not accepted, the old ones stay
 склейка списков не собралась: в /tmp нет места? Рабочий конфиг не тронут	lists were not merged: no room in /tmp? The working config is untouched
-не вернулся на место: %s	not put back: %s
 на флеше нет места?	no room on the flash?
 пресет %s: запись оборвана, %s из %s	preset %s: write cut short, %s of %s
 склейка списков не собралась: в /tmp нет места? Перехват не включён	lists were not merged: no room in /tmp? Interception is not on
 движок вернулся, но перехват не поднялся	the core is back, but interception did not come up
+движок вернулся — восстановление перехвата продолжится при следующей проверке	the core is back and interception recovery will continue at the next check
 метка 0 не годится: ip rule с ней ловит весь трафик роутера	mark 0 is not allowed: an ip rule with it catches all router traffic
 перехвата нет: трафик дома идёт мимо туннеля	no interception: home traffic bypasses the tunnel
 настройка %s = «%s» не годится: нужен адрес петли 127.x.x.x, кроме 127.0.0.1 (его занимает dnsmasq), взято %s	setting %s = "%s" does not fit: needs a loopback address 127.x.x.x other than 127.0.0.1 (dnsmasq holds it), using %s
@@ -940,7 +936,6 @@ DNS: нет ответа для %s	DNS: no answer for %s
 подписка больше 4 МБ — byway такую не берёт	the subscription is over 4 MB — byway does not take it
 подписка не скачалась (curl %s) — стоит проверить адрес и связь	the subscription did not download (curl %s) — check the address and the connection
 подписка пустая — стоит проверить адрес	the subscription is empty — check the address
-адрес сервера в ключе не годится: «%s» — нужен IPv4 или имя	the server address in the key does not fit: "%s" — needs IPv4 or a name
 в ss-ссылке нет пароля: паролем стало бы имя метода	the ss link has no password: the method name would become the password
 extra.downloadSettings: адрес «%s» не годится — нужен IPv4 или имя	extra.downloadSettings: address "%s" does not fit — needs IPv4 or a name
 extra.downloadSettings без TLS к публичному адресу: трафик виден любому на пути. Нужна защита tls или reality; разрешить всё же: byway set allow_insecure on	extra.downloadSettings without TLS to a public address: traffic is visible to anyone on the path. Needs tls or reality; allow anyway: byway set allow_insecure on
@@ -1032,3 +1027,86 @@ DNS дома пока не переведён на byway.	Home DNS is not switch
 на флеше нет места: ключ не возвращён в настройки прежней версии — он в /etc/config/byway_key	no space on flash: the key was not returned to the previous version's settings — it is in /etc/config/byway_key
 в /var/run нет места — подписка не загружена	no space in /var/run — the subscription was not loaded
 в byway.main.%s вписано значение, отличное от действующего, -- не принято и убрано	byway.main.%s holds a value different from the active one -- not accepted and removed
+    правило по списку не создаётся: режим «всё через VPN»\n	    no list rule is created: "everything through the VPN" mode\n
+  доменов в работе %s (своих %s), подсетей %s\n\n	  domains in use %s (own %s), subnets %s\n\n
+  маска finalmask в ключе (fm=) негодна: ядро проверяет её поля — например, длины сегментов tcp-фрагмента не могут быть нулевыми	  the finalmask in the key (fm=) is invalid: the core checks its fields -- for example, tcp fragment segment lengths cannot be zero
+  настройка записана; повторить перехват: byway plumb on\n	  the setting is saved; retry the intercept: byway plumb on\n
+  убрать fm= или поправить объект: byway check с ключом покажет ответ ядра	  remove fm= or fix the object: byway check with the key shows the core's answer
+ — перезапуск сообщил об ошибке, смотреть вывод выше	-- restart reported an error, see the output above
+HTTP-прокси не несёт UDP: QUIC, игры и VoIP через него не пойдут	the HTTP proxy does not carry UDP: QUIC, games and VoIP will not work through it
+Xray-core %s отозван (XTLS, 2026-10-21): в нём уязвимость — взять tested или другой выпуск	Xray-core %s was revoked (XTLS, 2026-10-21): it has a vulnerability -- take tested or another release
+Xray-core %s старше 26.10.31: MPTCP в нём открыт по умолчанию, и через него уязвимое ядро Linux можно взломать удалённо; поставить всё равно: BW_OLD_CORE=1 byway core %s	Xray-core %s is older than 26.10.31: MPTCP is open by default there, and through it a vulnerable Linux kernel can be exploited remotely; install anyway: BW_OLD_CORE=1 byway core %s
+\n  \033[1;31mне применилось\033[0m — правка отменена, работает прежняя настройка\n	\n  \033[1;31mnot applied\033[0m — the change was rolled back, the previous setting stays in effect\n
+\n  Это работает только в режиме «Всё через VPN»: по спискам .ru и так идёт напрямую.\n	\n  This only works in "Everything through the VPN" mode: with lists, .ru already goes directly.\n
+byway включён, но ключа нет — туннеля не будет; вписать: byway key 'ССЫЛКА'	byway is on but there is no key -- there will be no tunnel; add one: byway key 'LINK'
+byway.main.interface эту сеть не включает, и правило устройства не сработает — сеть идёт как обычная. Добавить её: byway set interface …	byway.main.interface does not include this network, so the device rule has no effect -- the network goes as usual. Add it: byway set interface …
+reserved в ключе wireguard -- три числа от 0 до 255: %s	reserved in a wireguard key -- three numbers from 0 to 255: %s
+«не пускать мимо VPN»: dnsmasq не принял список (%s) — домены остались ОТКРЫТЫМИ	"do not let traffic bypass the VPN": dnsmasq rejected the list (%s) -- the domains stay OPEN
+«не пускать мимо VPN»: файл доменов не записался (%s) — домены остались ОТКРЫТЫМИ	"do not let traffic bypass the VPN": the domain file was not written (%s) -- the domains stay OPEN
+ВНИМАНИЕ    закрыты домены списка, подсети идут НАПРЯМУЮ: туннеля нет\n	WARNING    list domains are closed, subnets go DIRECTLY: no tunnel\n
+ВНИМАНИЕ    закрыты только подсети, домены списка открыты: туннеля нет\n	WARNING    only subnets are closed, list domains are open: no tunnel\n
+ВНИМАНИЕ    направлений пропущено сборкой: %s — тип не понят или нет имени интерфейса\n	WARNING    routes skipped by the build: %s -- unknown type or no interface name\n
+ВНИМАНИЕ    нет маршрута по умолчанию (WAN): туннель не встанет\n	WARNING    no default route (WAN): the tunnel will not come up\n
+Импорт настроек	Settings import
+адрес сервера в ключе не годится: «%s» — нужен IPv4 или имя узла (vpn, localhost, example.com)	the server address in the key is unusable: «%s» -- an IPv4 or a host name is needed (vpn, localhost, example.com)
+без него туннель не встанет, а byway health скажет «связь с VPN не отвечает» — проверить WAN: ifstatus wan, ip route	without it the tunnel will not come up, and byway health will say "no connection to the VPN" -- check the WAN: ifstatus wan, ip route
+в выгрузке нет строки «конец выгрузки» — файл мог обрезаться; принято то, что есть	the export has no "end of export" line -- the file may be truncated; what is there has been accepted
+в ссылке пароль без логина: прокси его не примет, пароль отброшен	the link has a password without a login: the proxy will not accept it, the password is dropped
+выгрузка короче, чем записано в конце (%s: %s из %s) — принято частично	the export is shorter than its tail says (%s: %s of %s) -- accepted partially
+движку не хватает памяти, чтобы запуститься: %s — путь верный; поднять предел или освободить память (byway set xray_memlimit)	the core does not have enough memory to start: %s -- the path is correct; raise the limit or free memory (byway set xray_memlimit)
+импорт уже идёт	An import is already running
+ключ https:// не поддержан: Xray-core не умеет TLS до HTTP-прокси; нужен http:// или свой outbound	the https:// key is not supported: Xray-core cannot do TLS to an HTTP proxy; use http:// or a custom outbound
+ключ не записан; но в файле остаются имя роутера, списки, метки направлений и порты — показывать по нужде, не публиковать	the key was not written; but the router name, lists, route labels and ports are still there -- show it when needed, do not publish it
+маска finalmask «%s» повторена в ключе — оставлена одна	the finalmask mask «%s» is repeated in the key -- one is kept
+маскировка finalmask (fm=) появилась в Xray-core 26.3.27, а стоит %s — обновить: byway core tested	finalmask obfuscation (fm=) appeared in Xray-core 26.3.27, but %s is installed -- update: byway core tested
+название своего конфига (способ «свой конфиг»)	name of your own config (the "own config" mode)
+направление «%s» идёт в отказ	route «%s» goes into the block
+направление «%s» идёт напрямую	route «%s» goes directly
+направление «%s» уходит в интерфейс «%s»	route «%s» exits into the interface «%s»
+направление «%s»: имя интерфейса «%s» не годится (нужно имя вида wg0, awg0) — пропущено	route «%s»: interface name «%s» is invalid (needs a name like wg0, awg0) -- skipped
+направление «%s»: интерфейс %s не поднят (operstate=down) — трафик через него не пойдёт	route «%s»: interface %s is not up (operstate=down) -- traffic through it will not pass
+направление «%s»: интерфейса %s нет	route «%s»: no interface %s
+направление «%s»: интерфейса %s нет — поднимите его и примените настройки (панель «Списки» → «Сохранить и применить»)	route «%s»: there is no interface %s -- bring it up and apply the settings (Lists tab → Save & Apply)
+направление «%s»: метка «%s» есть у нескольких ключей — взят первый	route «%s»: label «%s» is on several keys -- the first is used
+направление «%s»: тип «%s» не понят (нужно key, interface, direct или block) — пропущено	route «%s»: type «%s» is not understood (needs key, interface, direct or block) -- skipped
+направление «%s»: тип «%s» не понят — остался ключом	route «%s»: type «%s» is not understood -- left as a key
+не все экземпляры dnsmasq направлены на byway:%s	not all dnsmasq instances are pointed at byway:%s
+не завершён импорт настроек	Settings import did not finish
+не удалось вернуть прежнее значение %s — сборка не приняла новое, а в настройках оно осталось: byway set	could not restore the previous value of %s -- the build rejected the new one, but it stayed in the settings: byway set
+нет маршрута по умолчанию (WAN)	no default route (WAN)
+номер неизвестен	version unknown
+откат импорта не завершён — копия в %s	Import rollback did not finish — backup at %s
+отпечаток сертификата (pcs, pinSHA256) должен быть 64 шестнадцатеричных знака, а тут %s	the certificate fingerprint (pcs, pinSHA256) must be 64 hex digits, but here it is %s
+параметр extra в ссылке слишком длинный (больше 4096 знаков)	the extra parameter in the link is too long (over 4096 characters)
+параметр extra при транспорте %s не переносится — он есть только у xhttp	the extra parameter is not carried over transport %s -- it exists only on xhttp
+параметр fm в ссылке -- не один объект JSON: он подставляется в конфиг как есть и переписывает соседние поля	the fm parameter in the link is not a single JSON object: it is inserted into the config as is and overwrites neighbouring fields
+параметр fm в ссылке слишком длинный (больше 4096 знаков)	the fm parameter in the link is too long (over 4096 characters)
+параметр fm в ссылке — не один объект JSON: он подставляется в конфиг как есть и переписывает соседние поля	the fm parameter in the link is not a single JSON object: it is inserted into the config as is and overwrites neighbouring fields
+параметр fm: масок не найдено (нужны tcp, udp или quicParams) — в конфиг ничего не попало	fm parameter: no masks found (tcp, udp or quicParams needed) — nothing went into the config
+поднять интерфейс либо убрать направление	bring the interface up or remove the route
+порт %s уже занят вторым входом byway — выберите другой	port %s is already taken by byway's other input -- choose another
+порт 53 занят DNS-входом byway — выберите другой	port 53 is taken by byway's DNS input -- choose another
+порт перехвата %s занят (DNS-вход byway или прокси роутера) — взят 1602	intercept port %s is taken (byway's DNS input or the router proxy) -- 1602 is used
+прежняя версия возвращена: %s	previous version restored: %s
+пул %s вне непубличных диапазонов (10/8, 100.64/10, 172.16/12, 192.168/16, 198.18/15, 240/4) — он завернул бы в движок настоящий трафик к этим адресам	the pool %s is outside the non-public ranges (10/8, 100.64/10, 172.16/12, 192.168/16, 198.18/15, 240/4) -- it would pull real traffic to those addresses into the engine
+свой конфиг аутбаунда — объект JSON	your own outbound config -- a JSON object
+свой конфиг аутбаунда — один объект JSON: строка не разобралась	your own outbound config must be a single JSON object: the string did not parse
+сейчас      активный ключ не виден: в режиме «всё через VPN» журнал обращений не пишется\n	now         the active key is not visible: in "everything through the VPN" mode the access log is not written\n
+список не заменён: %s	List could not be replaced: %s
+способ подключения прежний — автовыбор	the connection mode is unchanged -- automatic selection
+способ подключения сменён: был «свой конфиг», теперь «несколько вручную»	the connection mode changed: it was "own config", now it is "several manually"
+у них свой каталог добавок, и домены списка через них резолвятся мимо туннеля — применить: byway plumb on	they have their own add-on directory, and the list domains resolve through them outside the tunnel -- apply: byway plumb on
+устройств с особым выходом: %s в VPN, %s мимо	devices with a special exit: %s via VPN, %s bypass
+устройства   %s с особым выходом\n	devices   %s with a special exit\n
+устройство %s (%s): сеть %s вне перехвата	device %s (%s): network %s is outside the intercept
+устройство «%s» пропущено: имя занято настройкой byway	device «%s» skipped: the name is taken by a byway setting
+устройство «%s»: адрес «%s» не годится (нужен IPv4 или CIDR) — пропущено	device «%s»: address «%s» is invalid (needs IPv4 or CIDR) -- skipped
+устройство «%s»: адрес «%s» не годится — пропущено	device «%s»: address «%s» is not valid -- skipped
+устройство «%s»: правило только IPv4 — IPv6-трафик этого адреса пойдёт в туннель общим перехватом	device «%s»: the rule is IPv4 only -- this address's IPv6 traffic will go into the tunnel via the general intercept
+устройство «%s»: режим «%s» не понят (нужно vpn или direct) — пропущено	device «%s»: mode «%s» is not understood (needs vpn or direct) -- skipped
+файл выгрузки больше 8 МБ (%s байт): это не выгрузка byway	the export file is larger than 8 MB (%s bytes): this is not a byway export
+файл резолвера не встал на место (%s) — dnsmasq оставлен как был	the resolver file did not move into place (%s) -- dnsmasq left as it was
+файл резолвера не записан (%s) — dnsmasq оставлен как был	the resolver file was not written (%s) -- dnsmasq left as it was
+часы роутера показывают %s, а файлы byway записаны раньше — часы убежали вперёд: сертификаты «ещё не действуют», и связь выглядит как отказ сети; включить NTP (Система → Время) или выставить время	the router clock shows %s while the byway files were written earlier -- the clock has run ahead: certificates are "not yet valid" and connectivity looks like a network failure; enable NTP (System → Time) or set the time
+часы убежали вперёд: сертификаты «ещё не действуют», и связь выглядит как отказ сети. Включить NTP (Система → Время в LuCI) или выставить время	the clock has run ahead: certificates are "not yet valid" and connectivity looks like a network failure. Enable NTP (System → Time in LuCI) or set the time
+черновик конфига %s пуст — нет места в /tmp	config draft %s is empty -- no room in /tmp

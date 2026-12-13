@@ -69,6 +69,10 @@ t() {
       "остановить фоновые процессы byway:") printf %s "stop the background byway processes:" ;;
       "СУХОЙ ПРОГОН: ничего не меняется") printf %s "DRY RUN: nothing is being changed" ;;
       "вычеркнуть из /etc/sysupgrade.conf строк: ") printf %s "lines to remove from /etc/sysupgrade.conf: " ;;
+      "byway-uninstall — только от root") printf %s "byway-uninstall — root only" ;;
+      "идёт обновление byway — дождитесь окончания и повторите") printf %s "a byway update is running — wait for it to finish and try again" ;;
+      "/usr/bin/byway — чужой симлинк, оставлен") printf %s "/usr/bin/byway is someone else's symlink, left alone" ;;
+      "/usr/bin/byway — чужой файл, оставлен") printf %s "/usr/bin/byway is someone else's file, left alone" ;;
       *) printf %s "$1" ;;
     esac
 }
@@ -86,6 +90,18 @@ say()  { _say  "$(t "$1")"; }
 warn() { _warn "$(t "$1")"; }
 sayf()  { _f=$(t "$1"); shift; _say  "$(printf "$_f" "$@")"; }
 warnf() { _f=$(t "$1"); shift; _warn "$(printf "$_f" "$@")"; }
+
+# Удаление от непривилегированного пользователя могло сообщить об успехе
+# после отказа в каждом действии.
+[ "$(id -u)" = 0 ] || { warn "byway-uninstall — только от root"; exit 1; }
+# install.sh может работать отдельно от оболочки byway update.
+_up_pid=$(cat /var/run/byway-update.lock/pid 2>/dev/null || true)
+if { [ -n "$_up_pid" ] && kill -0 "$_up_pid" 2>/dev/null; } ||
+   pgrep -f '^([^ ]*/)?ucode .*[/]byway\.(uc|ucc) update( |$)' >/dev/null 2>&1 ||
+   pgrep -f '^([^ ]*/)?(ash|bash|sh) ([^ ]*/)?install\.sh( |$)' >/dev/null 2>&1; then
+    warn "идёт обновление byway — дождитесь окончания и повторите"
+    exit 1
+fi
 
 DRY=${DRY_RUN:-0}
 PURGE=0
@@ -383,6 +399,10 @@ if [ -x /etc/init.d/byway ]; then
     # перехвата): программы больше нет, держать их до перезагрузки незачем.
     do_ rm -rf /var/run/byway-* /var/run/byway.applied /var/run/byway.pid /var/run/byway.nft /tmp/byway-pkg.log
     say "остановлена и снята с автозапуска"
+    # Собранный конфиг хранит ключ второй копией: службы больше нет, и файл не
+    # нужен — при следующей установке byway соберёт его заново (аудит 0.4.3).
+    # /etc/config/byway и byway_key остаются: это настройки, их не трогаем.
+    [ -f /etc/byway/config.json ] && do_ rm -f /etc/byway/config.json
 fi
 # Пользователь, от которого работал движок: строки дописал user_add в конец,
 # удаление по имени возвращает файлы к виду до установки.
@@ -437,13 +457,28 @@ do_ rm -f /usr/local/bin/byway
 if [ "$PURGE" = "1" ]; then
     do_ rm -f /usr/local/bin/byway-uninstall /usr/bin/byway-uninstall
 fi
-do_ rm -f /usr/bin/byway
+if [ -L /usr/bin/byway ]; then
+    # Свой симлинк убираем, чужой оставляем и говорим: прежде удаление сносило
+    # любой файл с этим именем, хотя установщик чужой берёг (аудит 0.4.3).
+    if [ "$(readlink /usr/bin/byway 2>/dev/null)" = "/usr/local/bin/byway" ]; then
+        do_ rm -f /usr/bin/byway
+    else
+        [ "$DRY" = 1 ] || warn "/usr/bin/byway — чужой симлинк, оставлен"
+    fi
+elif [ -f /usr/bin/byway ]; then
+    if head -n 5 /usr/bin/byway 2>/dev/null | grep -q '^# byway'; then
+        do_ rm -f /usr/bin/byway
+    else
+        [ "$DRY" = 1 ] || warn "/usr/bin/byway — чужой файл, оставлен"
+    fi
+fi
 do_ rm -rf /www/luci-static/resources/view/byway
 do_ rm -rf /www/luci-static/resources/byway
 do_ rm -f /usr/share/luci/menu.d/luci-app-byway.json \
           /usr/share/rpcd/acl.d/luci-app-byway.json
 for c in /tmp/luci-indexcache*; do
-    [ -e "$c" ] || continue
+    # Только обычный файл: симлинку на чужой root-файл `: >` обнулила бы.
+    [ -f "$c" ] && [ ! -L "$c" ] || continue
     # `: >`, а не truncate: в busybox этого роутера truncate НЕТ вовсе, а do_
     # глотает ошибку -- кэш меню молча не чистился, и LuCI продолжал
     # показывать пункт уже удалённого приложения. Поймано при выкладке
@@ -487,8 +522,14 @@ if [ -f /etc/sysupgrade.conf ]; then
         # `|| true` обязателен: grep возвращает 1, когда не отобрал ни
         # строки, и на файле, где кроме наших путей ничего нет, `&& mv` не
         # срабатывал -- keep-список оставался с путями к удалённому.
-        grep -v "$KEEP_RE" /etc/sysupgrade.conf > /tmp/su.n || true
-        mv /tmp/su.n /etc/sysupgrade.conf
+        # Имя — mktemp: предсказуемое /tmp/su.n симлинкой обнуляло бы
+        # чужой root-файл (аудит 0.4.3), а mv переносил бы симлинку в
+        # /etc/sysupgrade.conf.
+        _tf=$(mktemp /tmp/byway-su.XXXXXX) || _tf=
+        if [ -n "$_tf" ]; then
+            grep -v "$KEEP_RE" /etc/sysupgrade.conf > "$_tf" || true
+            mv "$_tf" /etc/sysupgrade.conf
+        fi
     fi
     say "пути byway убраны из /etc/sysupgrade.conf"
 fi

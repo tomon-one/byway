@@ -5,3 +5,4 @@
 # «not found» на первой же строке, потому что видит «/bin/sh\r».
 # Понять это по сообщению невозможно, а стоит оно часа.
 * text=auto eol=lf
+.gitattributes export-ignore

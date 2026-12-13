@@ -7,6 +7,9 @@ pr_env() {
 }
 
 cmd_check() {
+    # ucode сигналы не ловит: прерванный check оставлял черновик с uuid
+    # (аудит 0.4.3). После себя -- ничего.
+    trap 'rm -f /var/run/byway-check.json 2>/dev/null || true' EXIT INT TERM
     pr_env
     BW_SELFMARK=$PR_MARK bw_uc check "$@"
 }

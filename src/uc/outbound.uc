@@ -45,13 +45,19 @@ function ob_xrayv(fields) {
 // Частный -- только адрес IPv4: имя «10.example.com» проходило как частный, и
 // проверка «без TLS к публичному адресу» молчала (Ф9, п4-14).
 function ob_private(h) {
-	return lj_v4_ok(h, false) && match(h, /^(10\.|192\.168\.|127\.|169\.254\.|172\.1[6-9]\.|172\.2[0-9]\.|172\.3[01]\.)/) != null;
+	// CGNAT и зарезервированные диапазоны — не публичные: иначе ключ к серверу
+	// за 100.64/10 получал ложное «без TLS к публичному адресу» (аудит 0.4.3).
+	return lj_v4_ok(h, false) && match(h, /^(10\.|192\.168\.|127\.|169\.254\.|172\.1[6-9]\.|172\.2[0-9]\.|172\.3[01]\.|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.|0\.|2(4[0-9]|5[0-5])\.)/) != null;
 }
 
 // streamSettings: транспорт по N.TYPE.
 function ob_transport(N) {
 	let xv = ob_xver();
 	let t = N.TYPE;
+	// extra понимает только xhttp; у прочих транспортов он молча пропадал,
+	// хотя числится среди известных параметров (аудит 0.4.3).
+	if (t != 'xhttp' && N.EXTRA != '')
+		ob_warnf('параметр extra при транспорте %s не переносится — он есть только у xhttp', t);
 	if (t == 'ws') {
 		// host отдельным полем с 1.8.24; у 1.8.3 (22.03) -- в headers.
 		if (xv < 10824)
@@ -114,14 +120,22 @@ function ob_transport(N) {
 			let ds = e.downloadSettings;
 			if (type(ds) == 'object') {
 				let da = type(ds.address) == 'string' ? ds.address : '';
-				if (da !== '' && !lj_v4_ok(da, false) && !_domain_ok(da))
+				if (da !== '' && !lj_v4_ok(da, false) && !pk_host_ok(da))
 					ob_dief('extra.downloadSettings: адрес «%s» не годится — нужен IPv4 или имя', da);
-				if ((ds.security ?? 'none') == 'none' && u('allow_insecure') != '1' && !ob_private(da || N.HOST))
+				// Ядро приводит security к нижнему регистру и считает «без
+				// защиты» и "", и "none" — пустая строка обходила предохранитель.
+				let dsec = lc(trim(type(ds.security) == 'string' ? ds.security : ''));
+				if ((dsec == '' || dsec == 'none') && u('allow_insecure') != '1' && !ob_private(da || N.HOST))
 					ob_die('extra.downloadSettings без TLS к публичному адресу: трафик виден любому на пути. Нужна защита tls или reality; разрешить всё же: byway set allow_insecure on');
 				if (ds.tlsSettings?.allowInsecure && u('allow_insecure') != '1')
 					ob_die('extra.downloadSettings отключает проверку сертификата (allowInsecure): соединение может подменить любой на пути. Разрешить всё же: byway set allow_insecure on');
 				if (da !== '') N.DLHOST = da;
 			}
+			// path и mode из extra: ядро перекрывает их значениями byway, и
+			// ключ молча получал «/» и auto → 404 (аудит 0.4.3). Берём из
+			// extra, если заданы.
+			if (type(e.path) == 'string' && e.path !== '') x.path = e.path;
+			if (type(e.mode) == 'string' && e.mode !== '') x.mode = e.mode;
 			x.extra = e;
 		}
 		return { network: 'xhttp', xhttpSettings: x };
@@ -199,6 +213,46 @@ function ob_security(N, st, sni) {
 	}
 }
 
+// finalmask из ключа (fm=): объект { tcp:[…], udp:[…], quicParams:{…} }.
+// Сливается с масками, собранными для hysteria2 (udphop, salamander); маска
+// того же типа не дублируется -- ядро отвергает повтор.
+function ob_finalmask(N, st) {
+	let f = N.FM;
+	if (f === '' || f == null) return;
+	if (ob_xver() < 260327)
+		ob_dief('маскировка finalmask (fm=) появилась в Xray-core 26.3.27, а стоит %s — обновить: byway core tested', ob_xrayv(2));
+	let u = null;
+	try { u = json(f); } catch (e) { u = null; }
+	if (type(u) != 'object')
+		ob_die('параметр fm в ссылке — не один объект JSON: он подставляется в конфиг как есть и переписывает соседние поля');
+	let base = st.finalmask ?? {};
+	let tcp = type(base.tcp) == 'array' ? base.tcp : [];
+	let udp = type(base.udp) == 'array' ? base.udp : [];
+	if (type(u.tcp) == 'array') for (let m in u.tcp) {
+		let mt = type(m) == 'object' ? (m.type ?? '') : '', dup = false;
+		if (mt !== '') for (let b in tcp) if (type(b) == 'object' && (b.type ?? '') == mt) { dup = true; break; }
+		if (dup) ob_warnf('маска finalmask «%s» повторена в ключе — оставлена одна', mt);
+		else push(tcp, m);
+	}
+	if (type(u.udp) == 'array') for (let m in u.udp) {
+		let mt = type(m) == 'object' ? (m.type ?? '') : '', dup = false;
+		if (mt !== '') for (let b in udp) if (type(b) == 'object' && (b.type ?? '') == mt) { dup = true; break; }
+		if (dup) ob_warnf('маска finalmask «%s» повторена в ключе — оставлена одна', mt);
+		else push(udp, m);
+	}
+	if (length(tcp) || length(udp) || type(u.quicParams) == 'object') {
+		let out = {};
+		if (length(tcp)) out.tcp = tcp;
+		if (length(udp)) out.udp = udp;
+		if (type(u.quicParams) == 'object') out.quicParams = u.quicParams;
+		st.finalmask = out;
+	} else {
+		// Незнакомое поле (или tcp/udp не массивом) раньше терялось молча:
+		// человек считал, что маскировка есть (аудит 0.4.3).
+		ob_warn('параметр fm: масок не найдено (нужны tcp, udp или quicParams) — в конфиг ничего не попало');
+	}
+}
+
 // Протокол и settings.
 function ob_outbound(N) {
 	let p = N.PROTO, port = int(N.PORT);
@@ -234,6 +288,11 @@ function ob_outbound(N) {
 		let srv = { address: N.HOST, port: port };
 		if (N.USER != '') srv.users = [ { user: N.USER, pass: N.PASS } ];
 		return { protocol: 'socks', settings: { servers: [ srv ] } };
+	}
+	if (p == 'http') {
+		let srv = { address: N.HOST, port: port };
+		if (N.USER != '') srv.users = [ { user: N.USER, pass: N.PASS } ];
+		return { protocol: 'http', settings: { servers: [ srv ] } };
 	}
 	ob_dief('протокол %s не собран', p);
 }
@@ -302,9 +361,14 @@ function ob_key(url, tag, prev_sni, prev_wshost) {
 
 	let st = ob_transport(N);
 	ob_security(N, st, N.SNI);
+	ob_finalmask(N, st);
 	if (N.FLOW != '' && N.TYPE != 'tcp' && N.TYPE != 'raw')
 		ob_warnf('flow=%s с транспортом %s не работает: Xray-core примет конфиг и сломается в бою', N.FLOW, N.TYPE);
 	let ob = ob_outbound(N);
+	// HTTP-аутбаунд Xray не несёт UDP, а правила byway пускают в него весь
+	// трафик: QUIC, игры и VoIP отваливаются (аудит 0.4.3).
+	if (N.PROTO == 'http')
+		ob_warn('HTTP-прокси не несёт UDP: QUIC, игры и VoIP через него не пойдут');
 
 	// mux: в поставке 8; с flow, своим мультиплексированием и wireguard -- нет.
 	// Только vless и vmess: mux -- расширение Xray, и сервер socks, shadowsocks

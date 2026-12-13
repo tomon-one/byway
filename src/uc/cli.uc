@@ -5,7 +5,6 @@
 
 const C_OK = '\033[1;32m', C_WARN = '\033[1;33m', C_BAD = '\033[1;31m', C_DIM = '\033[2m', C_B = '\033[1m', C_0 = '\033[0m';
 
-
 // Строка «команда — описание» с переносом описания по словам.
 // opt -- уточнение (флаги, вторая форма) серым после описания.
 // Подстановки в записи команды (ССЫЛКА, САЙТ, …) -- на языке интерфейса:
@@ -270,10 +269,11 @@ function cmd_help(all) {
 // говорила «работает прежняя настройка», и всплывало при следующей
 // сборке (Ф9, п4-53).
 let _snap = null;
-function c_snap() {
+function c_snap(lists) {
 	_snap = {};
 	let L = getenv('BW_LISTS');
-	for (let f in [ '/etc/config/byway', '/etc/config/' + KEY_PKG, L + '/domains.lst', L + '/subnets.lst' ]) {
+	let paths = lists ? [ L + '/domains.lst', L + '/subnets.lst' ] : [ '/etc/config/byway', '/etc/config/' + KEY_PKG ];
+	for (let f in paths) {
 		let st = fs.stat(f);
 		_snap[f] = { t: fs.readfile(f), m: st ? st.mode & 0777 : null };
 	}
@@ -307,13 +307,19 @@ function c_apply() {
 			exit(1);
 		}
 		print('  ', C_BAD, _t('не применилось'), C_0, _t(' — работает прежняя настройка'), '\n');
-		return false;
+		exit(1);
 	}
 	if (u('enabled') != '1') {
 		print('  ', C_WARN, _t('собрано, но byway выключен'), C_0, _t(' — включить: byway on'), '\n');
 		return true;
 	}
-	run([ '/etc/init.d/byway', 'reload' ]);
+	// Вывод и код reload раньше выбрасывались, и «применено» печаталось даже
+	// когда init сообщал, что перехват не снялся (аудит 0.4.3).
+	if (sys([ '/etc/init.d/byway', 'reload' ]) != 0) {
+		print('  ', C_BAD, _t('не применилось'), C_0, _t(' — перезапуск сообщил об ошибке, смотреть вывод выше'), '\n');
+		print(_t('  настройка записана; повторить перехват: byway plumb on\n'));
+		exit(1);
+	}
 	print('  ', C_OK, _t('применено'), C_0, '\n');
 	return true;
 }
@@ -343,6 +349,12 @@ function cmd_onoff(on) {
 			warn('byway включён, но ядра Xray нет — служба не поднимется; что делать — строками выше');
 			exit(1);
 		}
+		// Без ключа ждать 15 с нечего: туннель не встанет, и причина --
+		// не «движок молчит», а «ключа нет» (аудит 0.4.3).
+		if (c_nokey()) {
+			warn("byway включён, но ключа нет — туннеля не будет; вписать: byway key 'ССЫЛКА'");
+			return;
+		}
 		// Ждём движок до 15 с: не поднялся (адрес DNS занят, конфиг отвергнут)
 		// -- сказать сразу, а не зелёным «включён» (Ф9, п3-57, прогон 5).
 		// Движок, падающий на старте, procd поднимает снова: живым считаем pid,
@@ -360,7 +372,6 @@ function cmd_onoff(on) {
 			exit(1);
 		}
 		say('byway включён, движок работает; проверить: byway health');
-		if (c_nokey()) warn("ключ не задан — вписать: byway key 'ССЫЛКА'");
 	} else {
 		// reload, а не stop: при enabled 0 он останавливает и заново
 		// регистрирует службу в procd -- иначе «Включить» в панели потом
@@ -416,6 +427,29 @@ function c_kind(l) {
 
 function c_file(kind) { return getenv('BW_LISTS') + '/' + kind + '.lst'; }
 function c_read(kind) { return map(pl_lines(fs.readfile(c_file(kind))), (x) => trim(x)); }
+
+// LuCI передаёт два снимка через rpcd file.write. Сравнение и замена
+// выполняются под тем же замком, что byway add, del и import.
+function cmd_list_write(target, token, size) {
+	if (!match(token ?? '', /^[a-f0-9]{32}$/) || !match(size ?? '', /^[0-9]{1,6}$/)) exit(1);
+	let route = match(target ?? '', /^route-([a-zA-Z0-9_]+)$/);
+	let file;
+	if (target == 'domains' || target == 'subnets') file = c_file(target);
+	else if (route) file = getenv('BW_ROUTES') + '/' + route[1] + '.lst';
+	else exit(1);
+	let stage = '/var/run/byway-list-save-' + token;
+	let prev = fs.readfile(stage + '.old'), next = fs.readfile(stage + '.new');
+	fs.unlink(stage + '.old');
+	fs.unlink(stage + '.new');
+	if (prev == null || next == null || length(next) != int(size)) exit(1);
+	let current = fs.readfile(file);
+	if (current == null && fs.lstat(file)) exit(1);
+	if ((current ?? '') !== prev) exit(3);
+	if (prev === next) return;
+	let st = fs.stat(file);
+	if (!put_file(file, next, st ? st.mode & 0777 : 0644)) exit(1);
+}
+
 function c_write(kind, lines) {
 	let f = c_file(kind), t = join('\n', lines);
 	if (t !== '') t += '\n';
@@ -431,17 +465,20 @@ function cmd_add(...args) {
 	let items = c_items(args);
 	if (!length(items)) die('что добавить: byway add youtube.com instagram.com 91.108.4.0/22; список со ввода: byway add -');
 	let cur = { domains: c_read('domains'), subnets: c_read('subnets') }, n = 0, bad = 0, add = { domains: [], subnets: [] };
+	let seen = { domains: {}, subnets: {} };
+	for (let k in keys(cur)) for (let l in cur[k]) seen[k][l] = true;
 	for (let raw in items) {
 		let l = c_host(raw), k = c_kind(l);
 		if (lj_entry(l, k == 'domains', '') == null) { print('  ', C_BAD, '✗', C_0, ' ', _f('не похоже ни на сайт, ни на подсеть: %s', raw), '\n'); bad++; continue; }
-		if (index(cur[k], l) >= 0 || index(add[k], l) >= 0) { print('  ', C_DIM, '=', C_0, ' ', _f('уже есть: %s', l), '\n'); continue; }
+		if (seen[k][l] === true) { print('  ', C_DIM, '=', C_0, ' ', _f('уже есть: %s', l), '\n'); continue; }
+		seen[k][l] = true;
 		push(add[k], l);
 		print('  ', C_OK, '+', C_0, ' ', l, C_DIM, k == 'subnets' ? _t('  (подсеть)') : '', C_0, '\n');
 		n++;
 	}
 	// Ни одной годной записи -- отказ кодом 1; одни повторы -- не ошибка (Ф9, п3-23).
 	if (!n) { print(_t('  добавлять нечего\n')); if (bad) exit(1); return; }
-	c_snap();
+	c_snap(true);
 	for (let k in [ 'domains', 'subnets' ])
 		if (length(add[k])) c_write(k, [ ...cur[k], ...add[k] ]);
 	sayf('добавлено: %s', n);
@@ -464,7 +501,7 @@ function cmd_del(...args) {
 		n++;
 	}
 	if (!n) { print(_t('  убирать нечего\n')); exit(1); }
-	c_snap();
+	c_snap(true);
 	c_write('domains', cur.domains);
 	c_write('subnets', cur.subnets);
 	sayf('убрано: %s', n);
@@ -476,56 +513,8 @@ function cmd_del(...args) {
 // применением (владелец 2026-10-18: «ни одной подсказки с uci»). default --
 // вернуть умолчание (опция удаляется). Вид: f -- да/нет, e -- из списка,
 // r -- по образцу, l -- список через пробел.
-function c_sets() {
-	return [
-		[ 'conn_mode', 'e', 'key sub selector urltest outbound', _t('способ подключения: один ключ, подписка, несколько вручную, несколько автоматически, свой конфиг') ],
-		[ 'list_mode', 'e', 'lists all', _t('режим: по спискам или всё через VPN (то же — byway mode)') ],
-		[ 'ru_direct', 'f', '', _t('.ru, .su и .рф — напрямую в режиме «всё через VPN»') ],
-		[ 'on_failure', 'e', 'open closed', _t('если VPN не поднялся: open — пустить напрямую, closed — не пускать') ],
-		[ 'interface', 'l', '^[A-Za-z0-9._-]+$', _t('сети роутера, которые пользуются VPN (br-lan — домашняя)') ],
-		[ 'mux_concurrency', 'r', '^[0-9]{1,3}$', _t('Mux: запросов в одном соединении, 0 — выключено') ],
-		// Мерка -- как у сборки (g_dns) и панели: https:// и tcp://.
-		[ 'dns_upstream', 'r', '^(https|tcp)://[A-Za-z0-9._:/?=&%+-]+$', _t('DNS-сервер, шифрованный (DoH): https://…/dns-query') ],
-		[ 'dns_upstream2', 'r', '^((https|tcp)://[A-Za-z0-9._:/?=&%+-]+|none)$', _t('запасной DNS-сервер; none — без запасного') ],
-		[ 'dns_bootstrap', 'r', '^[0-9a-z.:/]+$', _t('DNS для имени DoH-сервера, если тот вписан именем') ],
-		[ 'dns_route', 'e', 'direct tunnel', _t('путь к DNS-серверу: напрямую или через VPN') ],
-		[ 'block_quic', 'f', '', _t('отказ QUIC для сайтов через VPN') ],
-		[ 'router_via_vpn', 'f', '', _t('VPN для программ на самом роутере') ],
-		[ 'ipv6', 'f', '', _t('IPv6 (экспериментально)') ],
-		[ 'log_level', 'e', 'none error warning info debug', _t('подробность журнала ядра') ],
-		[ 'probe_interval', 'r', '^[0-9]{1,4}[smh]$', _t('шаг проверки ключей в автовыборе: 3m, 30s') ],
-		[ 'show_usage', 'f', '', _t('сбор статистики «чем пользуются»') ],
-		[ 'lists_update', 'r', '^[0-9]{1,5}[mhd]?([0-9]{1,5}[mhd])*$', _t('период обновления готовых списков: 12h, 1d; 0 — только вручную') ],
-		[ 'update_check', 'f', '', _t('проверка новых версий byway') ],
-		[ 'auto_update', 'f', '', _t('автоматическая установка новых версий') ],
-		[ 'auto_update_hour', 'r', '^([01]?[0-9]|2[0-3])$', _t('час автоматической установки, по часам роутера') ],
-		[ 'guard', 'f', '', _t('восстановление перехвата раз в пять минут') ],
-		// Мерка -- как у init (xray_memlimit): K, KB, T, TB он не понимал и
-		// молча брал авто (Ф9, п4-30).
-		[ 'xray_memlimit', 'r', '^(off|no|[0-9]{1,7}(MiB|GiB|TiB|MB|M|Mi|GB|G|Gi)?)$', _t('предел памяти ядра: 96, 128MiB; 0 — без предела') ],
-		[ 'xray_root', 'f', '', _t('ядро от root — небезопасно') ],
-		[ 'allow_insecure', 'f', '', _t('незащищённые ключи — небезопасно, соединение можно подменить') ],
-		[ 'xray_bin', 'r', '^/[^ ]+$', _t('путь к ядру Xray; обычно его вписывает byway core') ],
-		[ 'fakeip_pool', 'r', '^[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+/[0-9]+$', _t('пул подставных адресов') ],
-		[ 'fakeip6_pool', 'r', '^[0-9a-fA-F:]+/[0-9]+$', _t('пул подставных адресов IPv6') ],
-		[ 'dns_listen', 'r', '^127\\.[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}$', _t('адрес резолвера byway') ],
-		[ 'tproxy_port', 'r', '^[0-9]{1,5}$', _t('порт перехвата') ],
-		[ 'local_proxy_port', 'r', '^[0-9]{1,5}$', _t('порт прокси byway') ],
-		// Метка -- только шестнадцатеричная: перехват и status читают её так,
-		// десятичную молча заменяли умолчанием (Ф9, п3-9).
-		[ 'mark', 'r', '^0x[0-9a-fA-F]{1,8}$', _t('метка пакетов') ],
-		[ 'self_mark', 'r', '^(0x[0-9a-fA-F]{1,8}|[0-9]{1,10})$', _t('метка соединений ядра') ],
-	];
-}
 
 // Флаг: да/нет любыми словами -> 1/0; не флаг -- null.
-function c_flag(v) {
-	// lc() кириллицу не опускает: заглавные -- списком (Ф9, п4-31).
-	v = lc(v);
-	if (index([ '1', 'on', 'yes', 'true', 'да', 'Да', 'ДА', 'вкл', 'Вкл', 'ВКЛ' ], v) >= 0) return '1';
-	if (index([ '0', 'off', 'no', 'false', 'нет', 'Нет', 'НЕТ', 'выкл', 'Выкл', 'ВЫКЛ' ], v) >= 0) return '0';
-	return null;
-}
 
 function c_uci(cmd) { return run([ 'uci', '-q', ...cmd ]).code == 0; }
 
@@ -599,6 +588,11 @@ function cmd_set(name, ...rest) {
 		if (name == 'dns_bootstrap' && !match(vals[0], G_BOOT_RE)) dief('значение «%s» не годится для %s', vals[0], name);
 		if (name == 'fakeip_pool' && (!match(vals[0], G_POOL_RE) || !g_pool_sane(vals[0], true))) dief('значение «%s» не годится для %s', vals[0], name);
 		if (name == 'fakeip6_pool' && !g_pool6_ok(vals[0])) dief('значение «%s» не годится для %s', vals[0], name);
+		if (name == 'outbound_json') {
+			let o = null;
+			try { o = json(vals[0]); } catch (e) { o = null; }
+			if (type(o) != 'object') die('свой конфиг аутбаунда — один объект JSON: строка не разобралась');
+		}
 		if (name == 'self_mark') {
 			let n = pl_num(vals[0]);
 			if (n == null || n <= 0 || n > 4294967295) dief('значение «%s» не годится для %s', vals[0], name);
@@ -608,6 +602,15 @@ function cmd_set(name, ...rest) {
 		// Порт 0 nft принимал как «tproxy to :0», 99999 -- отвергал всю
 		// таблицу; set при этом говорил «применено» (Ф9, п3-17).
 		if ((name == 'tproxy_port' || name == 'local_proxy_port') && !g_port_ok(vals[0])) dief('порт — от 1 до 65535: %s', vals[0]);
+		// 53 занят DNS-входом byway, а два входа на один порт дают «address
+		// already in use»: сборка говорила «собран», движок падал (аудит 0.4.3).
+		if (name == 'tproxy_port' || name == 'local_proxy_port') {
+			// Пустая опция -- это умолчание, а не пустая строка: на 22.03
+			// local_proxy_port не задан, и проверка равенства молчала.
+			let other = name == 'tproxy_port' ? (u('local_proxy_port') || '1603') : (u('tproxy_port') || '1602');
+			if (vals[0] == '53') die('порт 53 занят DNS-входом byway — выберите другой');
+			if (vals[0] == other) dief('порт %s уже занят вторым входом byway — выберите другой', vals[0]);
+		}
 		// Мост, которого нет: правила ложились, проверки зелёные, а перехвата
 		// у сети нет (Ф9, п3-58). Не отказ: мост гостевой сети поднимается позже.
 		if (name == 'interface')
@@ -667,8 +670,13 @@ function c_key_use(n) {
 	if (!length(L)) die("в списке ключей пусто — сначала: byway key sub АДРЕС или byway key 'ССЫЛКА'");
 	if (!(i >= 1 && i <= length(L))) dief('номер ключа — от 1 до %s: byway keys', length(L));
 	c_snap();
-	if (!m_uci('node_url=' + L[i - 1], 'conn_mode=selector')) c_nostore();
+	// Способ подключения не должен меняться молча: автовыбор и «свой конфиг»
+	// терялись, а вывод говорил только «активный ключ» (аудит 0.4.3).
+	let mode = u('conn_mode') || 'key';
+	if (!m_uci('node_url=' + L[i - 1], 'conn_mode=' + (mode == 'urltest' ? 'urltest' : 'selector'))) c_nostore();
 	sayf('активный ключ: %s', c_keyshort(L[i - 1]));
+	if (mode == 'urltest') say('способ подключения прежний — автовыбор');
+	else if (mode == 'outbound') say('способ подключения сменён: был «свой конфиг», теперь «несколько вручную»');
 	c_apply();
 }
 
@@ -698,9 +706,10 @@ function c_key_sub(url) {
 		l = trim(l);
 		// BOM в начале подписки: панель ключ брала, консоль теряла (Ф9, п4-68).
 		if (substr(l, 0, 3) == '\xef\xbb\xbf') l = substr(l, 3);
-		// Схема -- строчными, как у разбора: «VLESS://» сборка не берёт (п4-67).
-		let m = match(l, /^([a-z0-9+.-]+):\/\//);
-		if (!m || index([ 'vless', 'vmess', 'trojan', 'ss', 'socks', 'hysteria2', 'hy2', 'wireguard', 'wg' ], m[1]) < 0) continue;
+		// Схема -- без учёта регистра: «VLESS://» клиенты пишут, и разбор его
+		// берёт; список схем -- тот же, что в keys.uc (включая http).
+		let m = match(l, /^([A-Za-z0-9+.-]+):\/\//);
+		if (!m || index([ 'vless', 'vmess', 'trojan', 'ss', 'socks', 'hysteria2', 'hy2', 'wireguard', 'wg', 'http' ], lc(m[1])) < 0) continue;
 		if (parse_key(l, '', '').fatal) { bad++; continue; }
 		push(keys, l);
 	}
@@ -792,8 +801,11 @@ function cmd_list(what, ...rest) {
 	print('  ', c_pad(_t('свои подсети'), 22), lj_count(c_file('subnets')), C_DIM, _t('   byway list subnets'), C_0, '\n');
 	let P = c_presets();
 	print('  ', c_pad(_t('готовые списки'), 22), length(P) ? join(', ', P) : _t('не подключены'), C_DIM, _t('   byway list ready'), C_0, '\n');
-	let rd = getenv('BW_ROUTES'), R = filter(fs.lsdir(rd) ?? [], (f) => substr(f, -4) == '.lst');
-	if (length(R)) print('  ', c_pad(_t('направления'), 22), length(R), '\n');
+	// Считаем НАПРАВЛЕНИЯ, а не файлы (аудит 0.4.3): осиротевший файл давал
+	// лишнюю единицу, а секция без файла не считалась вовсе.
+	let nr = 0, keep = cursor().get_all('byway') ?? {};
+	for (let n in keep) if (keep[n]['.type'] == 'route' && keep[n].enabled != '0') nr++;
+	if (nr > 0) print('  ', c_pad(_t('направления'), 22), nr, '\n');
 	print('\n', _t('  Добавить: byway add САЙТ|ПОДСЕТЬ …   убрать: byway del …\n'));
 }
 

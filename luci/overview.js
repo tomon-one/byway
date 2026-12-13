@@ -6,6 +6,7 @@
 'require uci';
 'require byway.lang as lang';
 'require byway.ui as bwui';
+'require byway.subscription as subscription';
 
 /* Заголовок вкладки: «имя роутера | byway». LuCI ставит «имя — Раздел», и при
    нескольких открытых вкладках их не различить. Имя запоминаем при первом
@@ -106,65 +107,10 @@ var BYWAY = '/usr/local/bin/byway';
 
 function plain(s) { return (s || '').replace(/\x1b\[[0-9;]*m/g, ''); }
 
-/* Адрес подписки -- файлом root, не аргументом: аргументы видны всем в
-   /proc/PID/cmdline (н1-12). byway sub забирает и стирает его. */
-var SUBF = '/var/run/byway-sub.url';
-
 function run(args) {
 	return fs.exec(BYWAY, args).then(function (r) {
 		return plain((r.stdout || '') + (r.stderr || ''));
 	}).catch(function () { return ''; });
-}
-
-/* Подписки почти всегда приходят в base64. Раскодировать надо здесь: на
-   роутере нечем, а в браузере atob есть всегда. */
-function maybeDecode(s) {
-	if (/:\/\//.test(s)) return s;
-	try {
-		var bin = atob((s || '').replace(/\s+/g, ''));
-		var b = new Uint8Array(bin.length);
-		for (var i = 0; i < bin.length; i++) b[i] = bin.charCodeAt(i);
-		return new TextDecoder('utf-8').decode(b);
-	} catch (e) { return s; }
-}
-
-/* Что byway разбирает. Каждая схема проверена прогоном: конфиг собирается и
-   принимается ядром Xray-core, а hysteria2, wireguard и vless с шифрованием --
-   ещё и соединением через настоящий сервер (стенд 2026-10-01). tuic и hysteria
-   первой версии отсутствуют в самом Xray-core — это не наше ограничение. */
-var SUPPORTED = [ 'vless', 'vmess', 'trojan', 'ss', 'socks', 'hysteria2', 'hy2',
-                  'wireguard', 'wg' ];
-var KNOWN = SUPPORTED.concat([ 'ssr', 'hysteria', 'hysteria2', 'hy2', 'tuic',
-                               'wireguard', 'warp' ]);
-
-/* Метка -- после ПЕРВОЙ решётки, мерка bwui.pctd (как у byway). */
-function pctd(s) { return bwui.pctd(s); }
-
-function parseKeys(text) {
-	var out = [];
-	/* По СТРОКАМ, а не по любому пробелу. Подписка -- один ключ на строку, а
-	   метка после решётки сплошь и рядом с пробелами: «#Node 2 EU». Разбор
-	   по пробелам резал такую метку на первом же и терял хвост ключа. */
-	(text || '').split(/[\r\n]+/).forEach(function (raw) {
-		var line = (raw || '').trim().replace(/^\ufeff/, '');
-		var m0 = line.match(/^([a-z0-9+.-]+):\/\//i);
-		if (!m0) return;
-		var scheme = m0[1].toLowerCase();
-		if (KNOWN.indexOf(scheme) < 0) return;
-		var h = line.indexOf('#');
-		var label = h >= 0 ? pctd(line.slice(h + 1)) : '';
-		var ty = line.match(/[?&]type=([a-z]+)/);
-		var se = line.match(/[?&]security=([a-z]+)/);
-		out.push({
-			url: line,
-			label: label || _('(без имени)'),
-			/* Как у byway: схема строчными, адрес IPv6 в скобках не разбирается
-			   (Ф9, п4-67). */
-			ok: SUPPORTED.indexOf(m0[1]) >= 0 && !/:\/\/([^@\/?#]*@)?\[/.test(line),
-			kind: scheme + (ty ? ' · ' + ty[1] : '') + (se ? ' · ' + se[1] : '')
-		});
-	});
-	return out;
 }
 
 /* Имя ключа для показа: то, что после решётки. Без него в списке видны
@@ -174,15 +120,9 @@ function keyLabel(url) {
 	/* Без имени -- схема и сервер: первые сорок знаков были частью uuid или
 	   пароля (Ф9, п4-66). */
 	if (h < 0) return keyShort(url);
-	return pctd(url.slice(h + 1));
+	return bwui.pctd(url.slice(h + 1));
 }
 
-/* Подписка обновила ключи. Тот же ключ -- тот же сервер: схема, учётная
-   часть (uuid), адрес, порт и транспорт (type). Имя после решётки и path
-   сервис меняет при переезде (2026-10-16: «Франкфурт-XH» → «Варшава-XH», у
-   ключа сменились только имя и path) -- активный ключ получает новую
-   ссылку, а не остаётся вчерашним. Пропал из подписки -- прежний оставлен,
-   говорим об этом. */
 /* Ключ одной строкой для списка «Ключи»: схема, сервер и имя. Ключ reality с
    pqv весит ~3 КБ, и LuCI рисовал его целиком на пол-экрана (владелец
    2026-10-18). Значение не меняется -- только видимый текст. */
@@ -193,10 +133,10 @@ function keyShort(u) {
 	   стояли пароль и uuid (Ф9, п4-1, п4-80). */
 	var v = b.match(/^(vmess|ss):\/\/([A-Za-z0-9+\/=_-]+)$/i);
 	if (v) {
-		var d = maybeDecode(v[2].replace(/-/g, '+').replace(/_/g, '/'));
+		var d = subscription.decode(v[2].replace(/-/g, '+').replace(/_/g, '/'));
 		var j = null;
 		try { j = JSON.parse(d); } catch (e) { j = null; }
-		if (j && j.add) return v[1] + '://…@' + j.add + ':' + (j.port || '') + (name || j.ps ? ' · ' + (name || pctd(String(j.ps))) : '');
+		if (j && j.add) return v[1] + '://…@' + j.add + ':' + (j.port || '') + (name || j.ps ? ' · ' + (name || bwui.pctd(String(j.ps))) : '');
 		var sm = d.match(/@([^@\/?#]+)$/);
 		if (sm) return v[1] + '://…@' + sm[1] + (name ? ' · ' + name : '');
 		return v[1] + '://…' + (name ? ' · ' + name : '');
@@ -225,23 +165,12 @@ function shortenKeys(node) {
 	return node;
 }
 
-function keyId(u) {
-	var b = (u || '').split('#')[0];
-	var m = b.match(/^([a-z0-9+.-]+):\/\/([^@\/?]*@)?([^\/?]+)/i);
-	var t = b.match(/[?&]type=([^&]*)/);
-	return m ? [ m[1].toLowerCase(), m[2] || '', m[3].toLowerCase(), t ? t[1] : '' ].join('|') : b;
-}
-
-function sameKey(a, b) {
-	return keyId(a) === keyId(b);
-}
-
 function takeSubKeys(good) {
 	uci.set(KP, 'main', 'node_urls', good);
 	var cur = uci.get(KP, 'main', 'node_url') || '';
-	/* Сперва точное совпадение: при нескольких ключах одного сервера активный
-	   подменялся первым из них (Ф9, п4-64). */
-	var fresh = good.indexOf(cur) >= 0 ? cur : good.filter(function (k) { return sameKey(k, cur); })[0];
+	/* Переименование сохраняет ключ. Если менялись параметры, обновляем
+	   ссылку только при однозначном совпадении. */
+	var fresh = subscription.active(good, cur);
 	if (fresh && fresh !== cur)
 		uci.set(KP, 'main', 'node_url', fresh);
 	if (KEYS_OPT) {
@@ -266,13 +195,19 @@ var SubRefresh = form.DummyValue.extend({
 					note.appendChild(E('em', {}, [ _('Подписка не задана: её адрес вписывается в способе «Загрузка из подписки».') ]));
 					return Promise.resolve();
 				}
-				if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
 				note.appendChild(E('span', { 'class': 'spinning' }, [ _('Список загружается…') ]));
-				return fs.write(SUBF, url + '\n', 384).then(function () { return run([ 'sub' ]); }).then(function (body) {
-					var good = parseKeys(maybeDecode(body))
+				return subscription.load(url).then(function (res) {
+					var body = res.ok ? res.text : '';
+					var good = subscription.parse(body)
 						.filter(function (x) { return x.ok; })
 						.map(function (x) { return x.url; });
 					note.innerHTML = '';
+					if (!res.ok) {
+						note.appendChild(E('em', { 'style': 'color:#c00' }, [
+							_('byway не запустился: у вашей роли нет права на ключи, либо служба не отвечает.') +
+							(res.err ? ' (' + res.err + ')' : '') ]));
+						return;
+					}
 					if (!good.length) {
 						var why = (body || '').replace(/^\s*\[[x!*]\]\s*/, '').trim();
 						note.appendChild(E('em', { 'style': 'color:#c00' }, [ why ||
@@ -424,15 +359,19 @@ var SubPicker = form.DummyValue.extend({
 						_('Адрес подписки указывается в поле выше.')));
 					return Promise.resolve();
 				}
-				/* Схему дописываем сами: человек копирует адрес откуда угодно
-				   и «https://» спереди может не попасть. */
-				if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
 				listBox.innerHTML = '';
 				listBox.appendChild(E('span', { 'class': 'spinning' },
 					_('Список загружается…')));
-				return fs.write(SUBF, url + '\n', 384).then(function () { return run([ 'sub' ]); }).then(function (body) {
-					var keys = parseKeys(maybeDecode(body));
+				return subscription.load(url).then(function (res) {
+					var body = res.ok ? res.text : '';
+					var keys = subscription.parse(body);
 					listBox.innerHTML = '';
+					if (!res.ok) {
+						listBox.appendChild(E('em', { 'style': 'color:#c00' }, [
+							_('byway не запустился: у вашей роли нет права на ключи, либо служба не отвечает.') +
+							(res.err ? ' (' + res.err + ')' : '') ]));
+						return;
+					}
 					if (!keys.length) {
 						/* Если byway назвал причину -- показываем её, а не
 						   общую догадку: «подписка не скачалась» и «пришло,
@@ -515,7 +454,6 @@ return view.extend({
 	load: function () {
 		return Promise.all([
 			uci.load('byway'),
-			run([ 'health' ]),
 			run([ 'status', '--short' ]),
 			/* Ключи -- своим пакетом byway_key (Ф9, п1-12): роль «только
 			   чтение» его не видит, и поля ключей тогда не рисуются. */
@@ -534,13 +472,13 @@ return view.extend({
 	},
 
 	render: function (data) {
-		KEYREAD = !!data[3];
-		STATUS = data[2] || '';
+		KEYREAD = !!data[2];
+		STATUS = data[1] || '';
 		setTitle();
 		bwui.afterApply(_('Ключ не принят — работает прежняя настройка.'));
 
-		var health = E('div', {}, healthBox(data[1]));
-		var nameEl = E('span', { 'style': 'font-weight:bold' }, [ connName(data[2]) ]);
+		var health = E('div', { 'aria-live': 'polite' });
+		var nameEl = E('span', { 'style': 'font-weight:bold' }, [ connName(STATUS) ]);
 		var warnEl = E('div', {});
 		var showWarn = function (txt) {
 			warnEl.innerHTML = '';
@@ -550,16 +488,23 @@ return view.extend({
 				}, [ '\u26a0 ' + w ]));
 			});
 		};
-		showWarn(data[2]);
+		showWarn(STATUS);
 
+		var healthCheck;
+		var refreshHealth = function () {
+			health.replaceChildren(E('span', { 'class': 'spinning' }, _('идёт проверка…')));
+			var check = run([ 'health' ]);
+			healthCheck = check;
+			return check.then(function (result) {
+				if (healthCheck === check)
+					health.replaceChildren(healthBox(result));
+			});
+		};
 		var refresh = function () {
-			return Promise.all([ run([ 'health' ]), run([ 'status', '--short' ]) ])
-				.then(function (r) {
-					health.innerHTML = '';
-					health.appendChild(healthBox(r[0]));
-					nameEl.textContent = connName(r[1]);
-					showWarn(r[1]);
-				});
+			return Promise.all([ refreshHealth(), run([ 'status', '--short' ]).then(function (status) {
+				nameEl.textContent = connName(status);
+				showWarn(status);
+			}) ]);
 		};
 
 		/* Опроса по таймеру НЕТ намеренно: health ходит в сеть, а render
@@ -569,7 +514,7 @@ return view.extend({
 		/* Без заголовка: крупное «byway» с подписью только отодвигало
 		   проверку вниз (владелец 2026-10-16). */
 		var m = new form.Map('byway');
-		var HASKEY = !!data[3];
+		var HASKEY = KEYREAD;
 		if (HASKEY) m.chain(KP);
 		var s = m.section(form.NamedSection, 'main', 'byway');
 		s.addremove = false;
@@ -835,6 +780,7 @@ return view.extend({
 
 		/* Подпись проекта внизу, мелко: заголовка вверху нет намеренно. */
 		return m.render().then(function (node) {
+			refreshHealth();
 			var sig = E('div', { 'style': 'margin-top:2em; font-size:85%; opacity:.6' }, [ '' ]);
 			node.appendChild(sig);
 			fs.exec(bwui.BYWAY, [ 'version' ]).then(function (r) {

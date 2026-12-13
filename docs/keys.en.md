@@ -35,6 +35,7 @@ address in the key is not supported: … — use IPv4 or a name".
 | [VMess](https://xtls.github.io/en/config/outbounds/vmess.html) | `vmess://` | — |
 | [Shadowsocks](https://xtls.github.io/en/config/outbounds/shadowsocks.html) | `ss://` | — |
 | [SOCKS5](https://xtls.github.io/en/config/outbounds/socks.html) | `socks://` | — |
+| [HTTP proxy](https://xtls.github.io/en/config/outbounds/http.html) | `http://` | — |
 | [Hysteria2](https://xtls.github.io/en/config/outbounds/hysteria.html) | `hysteria2://`, `hy2://` | Xray-core 26.3.27 or newer |
 | [WireGuard](https://xtls.github.io/en/config/outbounds/wireguard.html) | `wireguard://`, `wg://` | — |
 
@@ -111,6 +112,18 @@ User name and password are plain text separated by a colon, and may be absent.
 Some clients encode `user:pass` as base64 (`socks://dXNlcjpwYXNz@…`). byway
 decodes this form.
 
+### HTTP proxy
+
+```
+http://user:pass@example.com:8080#Name
+http://example.com:8080#Name
+```
+
+User name and password are as for SOCKS5, may be absent, and the base64 form
+is decoded too. An HTTP proxy has no transport or security: the connection is
+plain TCP. `https://` is refused — Xray-core cannot do TLS to an HTTP proxy;
+use `http://` or a custom outbound.
+
 ### Hysteria2
 
 ```
@@ -161,10 +174,10 @@ interface is needed. It has no transport and no TLS.
 ### What is not supported
 
 `tuic://` and first-version `hysteria://` do not exist in Xray-core; byway
-answers "is not in Xray-core; the closest thing there is hysteria2". HTTP(S)
-proxies have no link format, and byway does not parse MASQUE or XDRIVE links:
-all of these connect through "Custom config". Shadowsocks plugins are not
-carried over (see above). Any other scheme gets
+answers "is not in Xray-core; the closest thing there is hysteria2". `https://`
+(an HTTP proxy over TLS) is not supported, and byway does not parse MASQUE or
+XDRIVE links: all of these connect through "Custom config". Shadowsocks
+plugins are not carried over (see above). Any other scheme gets
 "unknown link type".
 
 ## Link parameters
@@ -187,6 +200,7 @@ described above.
 | `mode` | grpc: `multi` turns on multiMode; xhttp: mode | — |
 | `authority` | grpc | — |
 | `extra` | xhttp, a JSON object | — |
+| `fm` | finalmask, a JSON object (see below) | — |
 | `pbk`, `sid`, `spx`, `pqv` | Reality | — |
 | `flow` | vless | — |
 | `encryption` | vless | `none` |
@@ -228,6 +242,13 @@ value starts with `{`, ends with the matching `}`, and nothing follows. Without
 this, `extra` could close `xhttpSettings` early and rewrite neighbouring
 fields, up to the server address and the security, and `run -test` would
 accept the result. The syntax inside the object is checked by the engine.
+
+**`fm` — finalmask.** A JSON object with obfuscation masks:
+`{ "tcp": […], "udp": […], "quicParams": {…} }`. It needs Xray-core 26.3.27 or
+newer — on an older engine byway refuses. The hysteria2 masks built from `obfs`
+and `mport` (salamander, udphop) are merged with the masks from `fm`; a repeated
+mask of the same type is dropped with a warning. The form is as for `extra`:
+exactly one JSON object, at most 4096 characters.
 
 **kcp.** Xray-core since 26.1.31 removed the `header` and `seed` fields from
 kcp (the replacement is `finalmask`). On such an engine byway does not write
@@ -321,6 +342,7 @@ cannot be parsed, the engine is treated as recent.
 | httpupgrade transport | 1.8.24 | warning |
 | VLESS encryption | 25.8.29 | refused |
 | Hysteria2 | 26.3.27 | refused |
+| `fm` (finalmask) | 26.3.27 | refused |
 | `pcs`, `pinSHA256`, `vcn` | 26.3.27 | refused |
 | `allowInsecure`, `insecure` | 26.3.27 | refused without `allow_insecure 1`, written with it; from this version refused without `pcs`/`vcn` |
 | `obfs=salamander` | 26.7.11 | refused |
@@ -329,9 +351,9 @@ cannot be parsed, the engine is treated as recent.
 | h2/http, quic | removed | the engine refuses |
 
 When it refuses, byway names the installed version. For VLESS encryption,
-hysteria2, salamander and pcs/vcn it also prints the update command,
-`byway core tested`; for xhttp it suggests updating Xray-core or using a ws
-key.
+hysteria2, `fm` (finalmask), salamander and pcs/vcn it also prints the update
+command, `byway core tested`; for xhttp it suggests updating Xray-core or using
+a ws key.
 
 ## Suspicious links
 
@@ -389,7 +411,11 @@ custom config (`outbound_json`) are kept apart from the other settings, in
 `/etc/config/byway_key` with mode 600: `uci get byway_key.main.node_url`. Panel
 access to them is a separate group, `luci-app-byway-key`: an rpcd user with
 only the `luci-app-byway` group manages lists and settings but neither sees nor
-changes the key, and exports and imports without it. byway moves old values
+changes the key in `byway_key`, and exports and imports without it. Caveat:
+while `byway_key` is empty (no key set yet), such a user can write
+`byway.main.node_url`/`node_urls`, and byway moves it in as the active key. So
+settings rights also give the key until one is set; after the first key such a
+write is refused, byway says so and removes it. byway moves old values
 from `/etc/config/byway` itself on the first command; a key written there over
 one that is already set is not accepted — byway says so and removes it. To
 change the key, use `byway key` or the panel.
@@ -431,7 +457,7 @@ without TLS to a public address) is skipped the same way: "key N was rejected
 by the core -- skipped: …", and the build repeats without it while at least one key remains.
 If no key is usable, the build fails and the previous config keeps running.
 
-**Custom config.** For what byway cannot parse from a link: HTTP(S) proxies,
+**Custom config.** For what byway cannot parse from a link: `https://` proxies,
 MASQUE, XDRIVE, non-standard settings. The field takes a whole Xray-core
 outbound object: `protocol`, `settings`, and `streamSettings` if needed. byway
 replaces the `tag` field with `"tag": "proxy"`, so your own `tag` in the object

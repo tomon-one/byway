@@ -71,7 +71,7 @@ return baseclass.extend({
 	pctd: function (s) {
 		var t = (s || '').replace(/%(?![0-9a-fA-F]{2})/g, '%25');
 		try { t = decodeURIComponent(t); } catch (e) { t = s || ''; }
-		return t.replace(/[\x00-\x1f\x7f]/g, '');
+		return t.replace(/[\x00-\x1f\x7f-\x9f]/g, '');
 	},
 
 	/* Вывод byway для человека (владелец 2026-10-18: «разбросано, выделить

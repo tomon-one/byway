@@ -25,12 +25,6 @@
 		},
 		"write": {
 			"file": {
-				"/etc/byway/domains.lst": [
-					"write"
-				],
-				"/etc/byway/subnets.lst": [
-					"write"
-				],
 				"/etc/byway/routes/*": [
 					"read",
 					"write"
@@ -43,6 +37,15 @@
 				],
 				"/tmp/run/byway-import.txt": [
 					"write"
+				],
+				"/var/run/byway-list-save-*": [
+					"write"
+				],
+				"/tmp/run/byway-list-save-*": [
+					"write"
+				],
+				"/usr/local/bin/byway list-write *": [
+					"exec"
 				],
 				"/usr/local/bin/byway version": [
 					"exec"

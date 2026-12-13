@@ -77,21 +77,42 @@ cmd_export() {
     # (0 байт)», а файл ложился в /tmp/tmp.new.PID (Ф9, п3-20).
     [ -d "$_dest" ] && dief "это каталог, нужен файл: %s" "$_dest"
     path_ok "$_dest" || die "сюда писать нельзя: системные каталоги закрыты"
-    # Под umask 077 во временный файл и mv -- как в cmd_report.
-    ( umask 077; tf_uc export "$_nokey" > "$_dest.new.$$" )
-    mv "$_dest.new.$$" "$_dest" || { rm -f "$_dest.new.$$"; dief "не записан: %s" "$_dest"; }
+    # Под umask 077 во временный файл и mv -- как в cmd_report. Имя -- mktemp:
+    # предсказуемое «новое.$$» подкладывалось симлинкой, и ключ ложился в
+    # чужой файл, а root обнулял выбранный (аудит 0.4.3).
+    _tmp=$(mktemp "${_dest}.new.XXXXXX") || dief "не записан: %s" "$_dest"
+    ( umask 077; tf_uc export "$_nokey" > "$_tmp" ) || { rm -f "$_tmp"; dief "не записан: %s" "$_dest"; }
+    mv "$_tmp" "$_dest" || { rm -f "$_tmp"; dief "не записан: %s" "$_dest"; }
     sayf "выгружено: %s (%s байт)" "$_dest" "$(wc -c < "$_dest")"
     if [ "$_nokey" = 1 ]; then
-        say "ключ не записан — файл можно показывать кому угодно"
+        # Без ключа -- не значит без служебных данных: имя роутера, списки,
+        # метки направлений и порты остаются (аудит 0.4.3).
+        say "ключ не записан; но в файле остаются имя роутера, списки, метки направлений и порты — показывать по нужде, не публиковать"
     else
         warn "в файле лежит ключ от VPN — никуда не выкладывать"
     fi
 }
 
-tf_back() {
-    [ -f "$1" ] || return 0
-    if cp "$1" "$2.new" 2>/dev/null; then mv -f "$2.new" "$2"
-    else rm -f "$2.new"; warnf "не вернулся на место: %s" "$2"; fi
+tf_back() { # копия, рабочий файл
+    if [ ! -f "$1" ]; then
+        [ ! -e "$2" ] && [ ! -L "$2" ] || rm -f "$2"
+        return
+    fi
+    cmp -s "$1" "$2" && return 0
+    if cp -p "$1" "$2.import-undo" && mv -fT "$2.import-undo" "$2"; then return 0; fi
+    rm -f "$2.import-undo"
+    return 1
+}
+
+tf_import_finish() {
+    if [ -f "$_bak/.pending" ]; then tf_undo || :; fi
+    case "$_src" in /var/run/byway-import.txt) rm -f "$_src" ;; esac
+    if [ -d "$_ilock/uci" ]; then
+        rm -f "$_ilock/uci/byway" "$_ilock/uci/byway_key"
+        rmdir "$_ilock/uci"
+    fi
+    rm -f "$_ilock/pid" "$_ilock/byway"
+    rmdir "$_ilock"
 }
 
 cmd_import() {
@@ -111,14 +132,20 @@ cmd_import() {
     # после удачного приёма, меню и панель на неё ссылаются.
     # Прерванный приём (Ctrl+C, TERM) откатывается: непроверенные правки
     # лежали бы дельтой UCI, и их унёс бы следующий commit (Ф9, п2-36).
+    _ilock=$LIST_LOCK
+    take_lock "$_ilock" "$(_t 'Импорт настроек')" || die "импорт уже идёт"
     _bak=$LISTS/before-import
-    _idone=""
-    trap '[ "$_idone" = 0 ] && tf_undo; case "$_src" in /var/run/byway-import.txt) rm -f "$_src" ;; esac' EXIT
+    trap tf_import_finish EXIT
+    trap 'exit 129' HUP
     trap 'exit 130' INT
     trap 'exit 143' TERM
-    # Разбор и приём: правки UCI -- без commit, списки -- на место.
-    _idone=0
-    tf_uc import "$_src" "$_nokey" || { _rc=$?; _idone=1; exit "$_rc"; }
+    # Не затираем копию, если предыдущий импорт прервался.
+    [ ! -f "$_bak/.pending" ] || tf_undo || exit 1
+    mkdir -m 700 "$_ilock/uci"
+    # Сборка читает отложенные настройки импорта. Остальные команды byway
+    # работают с обычной дельтой и не могут снять или записать эту.
+    export BW_IMPORT_UCI=$_ilock/uci
+    tf_uc import "$_src" "$_nokey" || exit $?
 
     # Проверка сборкой: cmd_gen пишет во временный файл и переносит его после
     # проверки движком, боевой конфиг не портится. Подоболочка нужна: cmd_gen
@@ -128,7 +155,8 @@ cmd_import() {
     # них прежний способ подключения не меняется.
     if (cmd_gen) && { [ ! -f /etc/config/byway_key ] || bw_uc ucommit byway_key; } && bw_uc ucommit byway; then
         # Записано: дальше откатывать нечего.
-        _idone=1
+        rm -f "$_bak/.pending" || die "не завершён импорт настроек"
+        unset BW_IMPORT_UCI
         # Перезапуск -- сами: reload по `uci commit byway` сравнивает собранный
         # конфиг с прежним, а он уже собран нами и совпадает -- движок остался
         # бы на старых настройках.
@@ -152,31 +180,37 @@ cmd_import() {
         fi
     else
         warn "конфиг не собрался — прежние настройки возвращаются на место"
-        _idone=1
-        tf_undo
+        tf_undo || exit 1
         die "настройки из файла не приняты, прежние на месте"
     fi
 }
 
-# Откат приёма: дельта UCI и списки -- из копии before-import.
+# Откат знает, какие списки импорт готовился заменить, включая новые файлы.
 tf_undo() {
-    uci -q revert byway || true
-    uci -q revert byway_key || true
-    # Ключи записались, а остальное -- нет (место кончилось между двумя
-    # commit): прежние ключи -- из копии (права 600 cp сохраняет).
-    tf_back "$_bak/config_key" /etc/config/byway_key
-    # Через временный рядом: cp, оборванный нехваткой места, не встаёт
-    # на место рабочего (Ф9, п2-4).
-    tf_back "$_bak/domains.lst" "$LISTS/domains.lst"
-    tf_back "$_bak/subnets.lst" "$LISTS/subnets.lst"
-    # Секции направлений вернёт uci revert, списки -- копии рядом: файлы
-    # revert не знает.
-    if [ -d "$_bak/routes" ]; then
-        for _rb in "$_bak/routes"/*.lst; do
-            [ -f "$_rb" ] || continue
-            tf_back "$_rb" "$ROUTES_DIR/$(basename "$_rb")"
-        done
+    _failed=0
+    if [ -n "${BW_IMPORT_UCI:-}" ]; then
+        uci -q -t "$BW_IMPORT_UCI" revert byway || true
+        uci -q -t "$BW_IMPORT_UCI" revert byway_key || true
     fi
-    # Сборка могла пройти, а запись -- нет: конфиг движка -- по прежним.
-    (cmd_gen) >/dev/null 2>&1 || true
+    tf_back "$_bak/config" "$CONF" || _failed=1
+    tf_back "$_bak/config_key" /etc/config/byway_key || _failed=1
+    while IFS= read -r _name; do
+        case "$_name" in
+            domains.lst|subnets.lst) _dest=$LISTS/$_name ;;
+            routes/*.lst) _dest=$ROUTES_DIR/${_name#routes/} ;;
+            *) continue ;;
+        esac
+        if [ -f "$_dest.import-new" ]; then
+            # Пока черновик рядом, исходный файл ещё на месте.
+            rm -f "$_dest.import-new" || _failed=1
+        else
+            tf_back "$_bak/$_name" "$_dest" || _failed=1
+        fi
+    done < "$_bak/.pending"
+    if [ "$_failed" != 0 ] || ! rm -f "$_bak/.pending"; then
+        warnf "откат импорта не завершён — копия в %s" "$_bak"
+        return 1
+    fi
+    # Сборка могла пройти до отказа UCI: вернуть конфиг движка по прежним.
+    (unset BW_IMPORT_UCI; cmd_gen) >/dev/null 2>&1 || true
 }

@@ -2,5 +2,6 @@
 # счётчики -- по объединённым спискам (склейка -- uc/merge.uc).
 
 cmd_show() {
-    BW_OUT=$OUT BW_MERGED=$(merged_domains) BW_SUBNETS=$(merged_subnets) bw_uc show
+    BW_OUT=$OUT BW_MERGED=$(merged_domains) BW_SUBNETS=$(merged_subnets) \
+    BW_ROUTES=$ROUTES_DIR bw_uc show
 }

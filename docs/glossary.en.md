@@ -93,8 +93,14 @@ It is connected on the "Lists" tab and refreshed by a button or on a schedule. E
 
 ### Route
 
-A separate list that goes through a different key instead of the main one: for
-example, video through one server and work through another.
+A separate list with its own exit: another key, an already-up tunnel interface
+(WireGuard, AmneziaWG, OpenVPN), "direct" or "block". For example, video
+through one server and work through another.
+
+### Interface
+
+An OpenWrt network node a route can be sent into: `wg0`, `awg0`, `tun0`. byway
+does not install the tunnel itself — it only routes traffic into it.
 
 ### By lists / Everything through the VPN
 

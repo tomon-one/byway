@@ -6,30 +6,31 @@
 const DM_DNS = 'byway-dns.conf';
 const DM_BLOCK = 'byway-block.conf';
 
-// Имя секции первого экземпляра: его конфиг -- /var/etc/dnsmasq.conf.ИМЯ.
-function dm_section() {
-	let l = split(run([ 'uci', '-q', 'show', 'dhcp.@dnsmasq[0]' ]).out, '\n')[0] ?? '';
-	let m = match(l, /^dhcp\.([^.=]+)=dnsmasq$/);
-	return m ? m[1] : '';
-}
-
-// Каталог добавок из конфига экземпляра: в имени хеш секции
-// (/tmp/dnsmasq.cfg01411c.d), на 22.03 -- /tmp/dnsmasq.d, человек мог задать
-// свой (option confdir). Конфига экземпляра нет -- первый попавшийся.
-// BW_CONFDIR -- подставной для стенда.
-function dm_confdir() {
+// Каталоги добавок ВСЕХ экземпляров dnsmasq: у второго свой confdir, и файлы
+// byway обязаны лежать в каждом — иначе домены списка через него резолвятся
+// мимо туннеля (аудит 0.4.3; проверено на 25.12.5: второй экземпляр отдал
+// настоящий адрес, первый — подставной).
+function dm_dirs() {
 	let o = getenv('BW_CONFDIR');
-	if (o != null) return o;
-	let s = dm_section(), fl = [];
-	if (s !== '' && fs.stat('/var/etc/dnsmasq.conf.' + s)) push(fl, 'dnsmasq.conf.' + s);
-	else fl = sort(filter(fs.lsdir('/var/etc') ?? [], (f) => substr(f, 0, 13) == 'dnsmasq.conf.'));
+	if (o != null) return o !== '' ? [ o ] : [];
+	// Все файлы экземпляров: /var/etc/dnsmasq.conf.<секция> у каждого свой.
+	let fl = sort(filter(fs.lsdir('/var/etc') ?? [],
+		(f) => f == 'dnsmasq.conf' || substr(f, 0, 13) == 'dnsmasq.conf.'));
+	let r = [];
 	for (let f in fl)
 		for (let l in split(fs.readfile('/var/etc/' + f) ?? '', '\n')) {
 			if (substr(l, 0, 9) != 'conf-dir=') continue;
 			let d = split(substr(l, 9), ',')[0];
-			return (d !== '' && fs.stat(d)?.type == 'directory') ? d : '';
+			if (d !== '' && fs.stat(d)?.type == 'directory' && index(r, d) < 0) push(r, d);
+			break;
 		}
-	return '';
+	return r;
+}
+
+// Каталог первого экземпляра: по нему проверяют «наш ли резолвер».
+function dm_confdir() {
+	let r = dm_dirs();
+	return length(r) ? r[0] : '';
 }
 
 // Путь к файлу byway в каталоге добавок; каталога нет -- пусто.

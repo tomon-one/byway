@@ -186,8 +186,11 @@ xray_user_prep() {
 	_c="\"$_net\", \"CAP_NET_BIND_SERVICE\""
 	printf '{ "bounding": [ %s ], "effective": [ %s ], "ambient": [ %s ], "permitted": [ %s ], "inheritable": [ %s ] }\n' \
 		"$_c" "$_c" "$_c" "$_c" "$_c" > "$CAPS" || return 1
-	# Конфиг (в нём ключ) -- на чтение группе byway; журнал обращений пишет
-	# сам движок.
+	# Старый установщик мог создать каталог с umask 077. Группе нужен
+	# проход к конфигу, чтение содержимого каталога для этого не нужно.
+	_dir=${CONF%/*}
+	[ ! -L "$_dir" ] && chmod g-w,g+x "$_dir" && chgrp byway "$_dir" || return 1
+	# Конфиг (в нём ключ) -- на чтение группе byway; журнал пишет движок.
 	chgrp byway "$CONF" 2>/dev/null && chmod 640 "$CONF" 2>/dev/null || return 1
 	[ -e "$ACCESS" ] || : > "$ACCESS"
 	chown byway:byway "$ACCESS" 2>/dev/null && chmod 600 "$ACCESS" 2>/dev/null || return 1
@@ -657,7 +660,7 @@ reload_service() {
 
 	if ! "$BYWAY" gen >/dev/null 2>&1; then
 		logger -t byway "$(_tr 'reload: конфиг не собрался, работает прежний')"
-		return 0
+		return 1
 	fi
 	want_conf=$(md5sum "$CONF" 2>/dev/null | cut -d' ' -f1)
 	want_nft=$("$BYWAY" nftsig 2>/dev/null | md5sum | cut -d' ' -f1)
@@ -697,6 +700,7 @@ reload_service() {
 			else
 				logger -t byway "$(_tr 'reload: правила перехвата не легли -- туннеля нет, доступ к списку закрыт (on_failure=closed)')"
 			fi
+			return 1
 		fi
 		return 0
 	fi

@@ -68,6 +68,9 @@ are stable again, and "stable" now matches the verified version.
 **An engine older than `26.10.31` is worth replacing.** It accepts MPTCP by
 default (Go 1.24+ turns it on by itself), and a vulnerability in the Linux kernel
 lets MPTCP give remote root ([XTLS note](https://github.com/XTLS/Xray-core/releases/tag/v26.10.31)). Replace it with `byway core tested`.
+`byway core 26.10.17` refuses: the release was revoked (XTLS vulnerability). A
+version older than `26.10.31` is installed only with `BW_OLD_CORE=1`; otherwise
+byway warns about open MPTCP.
 
 The installer picks the source itself: GitHub first, the OpenWrt packages if
 that fails. With less than 25 MB free on flash, GitHub is not tried. In the
@@ -385,6 +388,7 @@ the config differently or refuses up front:
 | below 1.8.24 | `xhttp`: refused |
 | below 25.8.29 | VLESS encryption (`encryption=mlkem768x25519plus`): refused |
 | below 26.3.27 | `hysteria2`: refused |
+| below 26.3.27 | `fm` (finalmask): refused |
 | below 26.5.9 | `IPOnDemand` routing, private addresses blocked by a routing rule; from 26.5.9 — `IPIfNonMatch` and `finalRules` on `direct` |
 | below 26.3.27 | certificate check by fingerprint or name (`pcs=`, `pinSHA256=`, `vcn=`): refused |
 | below 26.3.27 | `allowInsecure=1` (or `insecure=1`) without a fingerprint: refused; with `allow_insecure 1` in the settings, written to the config with a warning that the connection can be spoofed |

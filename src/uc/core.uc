@@ -16,8 +16,8 @@ const LISTS = '/etc/byway';
 let _cur = null;
 function cursor() {
 	if (_cur == null) {
-		let d = getenv('BW_UCI_DIR');
-		_cur = d ? uci.cursor(d) : uci.cursor();
+		let d = getenv('BW_UCI_DIR'), staged = getenv('BW_IMPORT_UCI');
+		_cur = staged ? uci.cursor(d || '/etc/config', staged) : (d ? uci.cursor(d) : uci.cursor());
 	}
 	return _cur;
 }
@@ -158,15 +158,18 @@ function run(argv, err) {
 // Ложь -- не записано; несохранённая правка снимается, чтобы её не унёс
 // следующий чужой commit.
 function uci_commit(pkg) {
+	let args = [ 'uci', '-q' ], staged = getenv('BW_IMPORT_UCI');
+	// -t выбирает каталог дельты, сохраняя возможность commit.
+	if (staged) push(args, '-t', staged);
 	let f = '/etc/config/' + pkg, old = fs.readfile(f), sz = length(old ?? '');
 	let df = split(split(run([ 'df', '-k', '/etc/config' ]).out, '\n')[1] ?? '', /[ \t]+/);
 	if (df[3] != null && match(df[3], /^[0-9]+$/) && int(df[3]) * 1024 < sz + 65536) {
-		run([ 'uci', '-q', 'revert', pkg ]);
+		run([ ...args, 'revert', pkg ]);
 		return false;
 	}
-	let ok = run([ 'uci', '-q', 'commit', pkg ]).code == 0;
+	let ok = run([ ...args, 'commit', pkg ]).code == 0;
 	if (sz > 0 && !length(fs.readfile(f) ?? '')) {
-		run([ 'uci', '-q', 'revert', pkg ]);
+		run([ ...args, 'revert', pkg ]);
 		if (fs.writefile(f + '.bw-new', old) == sz && fs.rename(f + '.bw-new', f)) return false;
 		fs.unlink(f + '.bw-new');
 		// Вернуть не вышло: копия -- в памяти до перезагрузки, путь -- человеку.
@@ -218,6 +221,7 @@ function key_ensure() {
 	if (!fs.stat(f) && !put_file(f, "\nconfig key 'main'\n", 0600)) return false;
 	fs.chmod(f, 0600);
 	if (cursor().get(KEY_PKG, 'main') == null) {
+		if (getenv('BW_IMPORT_UCI')) return cursor().set(KEY_PKG, 'main', 'key');
 		run([ 'uci', '-q', ...(getenv('BW_UCI_DIR') ? [ '-c', d ] : []), 'set', KEY_PKG + '.main=key' ]);
 		if (!uci_commit(KEY_PKG)) return false;
 	}
@@ -230,7 +234,11 @@ function key_ensure() {
 // заменяет: роль панели без права на ключ пишет в byway (н1-11). Отвергнутое
 // -- вслух, а не молча (н1-2).
 function key_move() {
-	if (getenv('BW_UCI_DIR')) return;
+	if (getenv('BW_UCI_DIR') || getenv('BW_IMPORT_UCI')) return;
+	// Чужая незаписанная правка уехала бы во флеш вместе с ключом (аудит 0.4.3):
+	// та же мерка, что у byway set (uci_fresh).
+	uci_fresh('byway');
+	uci_fresh(KEY_PKG);
 	let c = cursor(), have = [];
 	for (let o in KEY_OPTS) if (c.get('byway', 'main', o) != null) push(have, o);
 	if (!length(have) || !key_ensure()) return;
@@ -252,14 +260,90 @@ function key_move() {
 	_cur = null;
 }
 
+// Таблица настроек: единая мерка для byway set, меню, приёма выгрузки
+// и панели. Вид: f -- да/нет, e -- из списка, r -- по образцу, l --
+// список через пробел. Живёт в core, чтобы transfer.uc и menu.uc
+// сверялись с ней же, а не со своей копией (аудит 0.4.3).
+function c_sets() {
+	return [
+		[ 'conn_mode', 'e', 'key sub selector urltest outbound', _t('способ подключения: один ключ, подписка, несколько вручную, несколько автоматически, свой конфиг') ],
+		[ 'list_mode', 'e', 'lists all', _t('режим: по спискам или всё через VPN (то же — byway mode)') ],
+		[ 'ru_direct', 'f', '', _t('.ru, .su и .рф — напрямую в режиме «всё через VPN»') ],
+		[ 'on_failure', 'e', 'open closed', _t('если VPN не поднялся: open — пустить напрямую, closed — не пускать') ],
+		[ 'interface', 'l', '^[A-Za-z0-9._-]+$', _t('сети роутера, которые пользуются VPN (br-lan — домашняя)') ],
+		[ 'mux_concurrency', 'r', '^[0-9]{1,3}$', _t('Mux: запросов в одном соединении, 0 — выключено') ],
+		// Мерка -- как у сборки (g_dns) и панели: https:// и tcp://.
+		[ 'dns_upstream', 'r', '^(https|tcp)://[A-Za-z0-9._:/?=&%+-]+$', _t('DNS-сервер, шифрованный (DoH): https://…/dns-query') ],
+		[ 'dns_upstream2', 'r', '^((https|tcp)://[A-Za-z0-9._:/?=&%+-]+|none)$', _t('запасной DNS-сервер; none — без запасного') ],
+		[ 'dns_bootstrap', 'r', '^[0-9a-z.:/]+$', _t('DNS для имени DoH-сервера, если тот вписан именем') ],
+		[ 'dns_route', 'e', 'direct tunnel', _t('путь к DNS-серверу: напрямую или через VPN') ],
+		[ 'block_quic', 'f', '', _t('отказ QUIC для сайтов через VPN') ],
+		[ 'router_via_vpn', 'f', '', _t('VPN для программ на самом роутере') ],
+		[ 'ipv6', 'f', '', _t('IPv6 (экспериментально)') ],
+		[ 'log_level', 'e', 'none error warning info debug', _t('подробность журнала ядра') ],
+		[ 'probe_interval', 'r', '^[0-9]{1,4}[smh]$', _t('шаг проверки ключей в автовыборе: 3m, 30s') ],
+		[ 'show_usage', 'f', '', _t('сбор статистики «чем пользуются»') ],
+		[ 'lists_update', 'r', '^[0-9]{1,5}[mhd]?([0-9]{1,5}[mhd])*$', _t('период обновления готовых списков: 12h, 1d; 0 — только вручную') ],
+		[ 'update_check', 'f', '', _t('проверка новых версий byway') ],
+		[ 'auto_update', 'f', '', _t('автоматическая установка новых версий') ],
+		[ 'auto_update_hour', 'r', '^([01]?[0-9]|2[0-3])$', _t('час автоматической установки, по часам роутера') ],
+		[ 'guard', 'f', '', _t('восстановление перехвата раз в пять минут') ],
+		// Мерка -- как у init (xray_memlimit): K, KB, T, TB он не понимал и
+		// молча брал авто (Ф9, п4-30).
+		[ 'xray_memlimit', 'r', '^(off|no|[0-9]{1,7}(MiB|GiB|TiB|MB|M|Mi|GB|G|Gi)?)$', _t('предел памяти ядра: 96, 128MiB; 0 — без предела') ],
+		[ 'xray_root', 'f', '', _t('ядро от root — небезопасно') ],
+		[ 'allow_insecure', 'f', '', _t('незащищённые ключи — небезопасно, соединение можно подменить') ],
+		[ 'xray_bin', 'r', '^/[^ ]+$', _t('путь к ядру Xray; обычно его вписывает byway core') ],
+		// Панель их даёт, а `byway set` о них молчал, хотя обещает «все
+		// настройки» (аудит 0.4.3). JSON проверяется ещё и разбором.
+		[ 'conn_label', 'r', '^[^\\x00-\\x1f\\x7f]{0,64}$', _t('название своего конфига (способ «свой конфиг»)') ],
+		[ 'outbound_json', 'r', '^\\{.*\\}$', _t('свой конфиг аутбаунда — объект JSON') ],
+		[ 'fakeip_pool', 'r', '^[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+/[0-9]+$', _t('пул подставных адресов') ],
+		[ 'fakeip6_pool', 'r', '^[0-9a-fA-F:]+/[0-9]+$', _t('пул подставных адресов IPv6') ],
+		[ 'dns_listen', 'r', '^127\\.[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}$', _t('адрес резолвера byway') ],
+		[ 'tproxy_port', 'r', '^[1-9][0-9]{0,4}$', _t('порт перехвата') ],
+		[ 'local_proxy_port', 'r', '^[1-9][0-9]{0,4}$', _t('порт прокси byway') ],
+		// Метка -- только шестнадцатеричная: перехват и status читают её так,
+		// десятичную молча заменяли умолчанием (Ф9, п3-9).
+		[ 'mark', 'r', '^0x[0-9a-fA-F]{1,8}$', _t('метка пакетов') ],
+		[ 'self_mark', 'r', '^(0x[0-9a-fA-F]{1,8}|[0-9]{1,10})$', _t('метка соединений ядра') ],
+	];
+}
+
+function c_flag(v) {
+	// lc() кириллицу не опускает: заглавные -- списком (Ф9, п4-31).
+	v = lc(v);
+	if (index([ '1', 'on', 'yes', 'true', 'да', 'Да', 'ДА', 'вкл', 'Вкл', 'ВКЛ' ], v) >= 0) return '1';
+	if (index([ '0', 'off', 'no', 'false', 'нет', 'Нет', 'НЕТ', 'выкл', 'Выкл', 'ВЫКЛ' ], v) >= 0) return '0';
+	return null;
+}
+
 // Часы роутера раньше 2024 года -- не выставлены (NTP не дошёл): сертификаты
 // GitHub для curl «ещё не действуют» (код 60), а ядро Xray 26.10 на часах до
 // 2012 падает при старте. byway говорил «не скачалось» и «путь к движку
 // отклонён», не называя причину (Ф9, п2-12, п2-14).
 function clock_bad() { return time() < 1704067200; }
+// Часы в будущем: TLS отвечает «сертификат ещё не действует», и отказ сети
+// выглядит одинаково с отсутствием связи (аудит 0.4.3). Опора -- время
+// неизменяемых файлов прошивки: их писали в настоящем прошлом, и часы их не
+// сдвигают. Порог -- пять лет: столько прошивка живёт, а ошибиться на пять
+// лет часами можно только вручную.
+function clock_anchor() {
+	for (let f in [ '/rom/etc/openwrt_release', '/rom/bin/busybox', '/etc/openwrt_release' ]) {
+		let s = fs.stat(f);
+		if (s && s.mtime > 0) return s.mtime;
+	}
+	return 0;
+}
+function clock_future() {
+	let t = clock_anchor();
+	return t > 0 && time() > t + 1825 * 86400;
+}
 function clock_say() {
 	if (clock_bad())
 		warnf('часы роутера показывают %s — проверка сертификатов не пройдёт, ядро Xray может не запуститься: дождаться синхронизации времени (NTP) или выставить его', trim(run([ 'date', '+%Y-%m-%d %H:%M' ]).out));
+	else if (clock_future())
+		warnf('часы роутера показывают %s, а файлы byway записаны раньше — часы убежали вперёд: сертификаты «ещё не действуют», и связь выглядит как отказ сети; включить NTP (Система → Время) или выставить время', trim(run([ 'date', '+%Y-%m-%d %H:%M' ]).out));
 }
 
 // ── колонки в терминале ───────────────────────────────────────────────────
@@ -285,15 +369,18 @@ function c_pad(s, w) { let n = w - c_len(s); return n > 0 ? s + sprintf('%' + n 
 // и ELF -- и лишь затем запуск: xray_bin=/sbin/reboot с панели перезагружал
 // роутер на каждом вызове byway. Проверка -- только у команд, которым нужен
 // движок: `xray version` стоит ~0,05 с на роутере (2026-10-18).
-function x_ok(f) {
+function x_file_ok(f) {
 	if (!match(f, /^\/(usr\/bin|usr\/sbin|usr\/local\/bin|bin|sbin)\//) || index(f, '..') >= 0) return false;
 	let s = fs.stat(f);
 	if (!s || s.type != 'file' || !(s.mode & 73)) return false;
 	if (substr(rpos(f, '/') >= 0 ? substr(f, rpos(f, '/') + 1) : f, 0, 4) != 'xray') return false;
 	let h = fs.open(f, 'r'), b = h ? h.read(4) : '';
 	if (h) h.close();
-	if (index(b ?? '', 'ELF') < 0) return false;
-	return match(split(run([ f, 'version' ]).out, '\n')[0] ?? '', /^Xray /i) != null;
+	return b === '\x7fELF';
+}
+
+function x_ok(f) {
+	return x_file_ok(f) && match(split(run([ f, 'version' ]).out, '\n')[0] ?? '', /^Xray /i) != null;
 }
 
 // BW_GEN_XRAY -- замена ядра собирает конфиг под НОВЫМ движком (uc/engine.uc).
@@ -305,13 +392,22 @@ function xray_bin() {
 	X_BIN = getenv('BW_GEN_XRAY') ?? '';
 	if (X_BIN !== '') return X_BIN;
 	let x = u('xray_bin');
-	if (x !== '' && x_ok(x)) return X_BIN = x;
 	if (x !== '') {
+		let r = x_file_ok(x) ? run([ x, 'version' ], true) : null;
+		if (r && r.code == 0 && match(split(r.out, '\n')[0] ?? '', /^Xray /i)) return X_BIN = x;
 		let s = fs.stat(x), e = WARN_ERR;
 		WARN_ERR = fs.stderr;
 		// Файла нет или у него нет права запуска -- не «отклонён» (Ф-13).
-		if (s && s.type == 'file' && (s.mode & 73)) { warnf('путь к движку отклонён: %s', x); clock_say(); }
-		else warnf('движок не найден или не исполняемый: %s', x);
+		if (s && s.type == 'file' && (s.mode & 73)) {
+			// Путь верный, а движок не запустился: чаще всего не хватает
+			// памяти (ulimit -v). «Путь отклонён» сбивало с толку (аудит 0.4.3).
+			let o = lc(r?.out ?? '');
+			if (index(o, 'out of memory') >= 0 || index(o, 'cannot allocate') >= 0 || index(o, 'memory') >= 0)
+				warnf('движку не хватает памяти, чтобы запуститься: %s — путь верный; поднять предел или освободить память (byway set xray_memlimit)', x);
+			else
+				warnf('путь к движку отклонён: %s', x);
+			clock_say();
+		} else warnf('движок не найден или не исполняемый: %s', x);
 		WARN_ERR = e;
 	}
 	for (let d in split(getenv('PATH') ?? '', ':')) {

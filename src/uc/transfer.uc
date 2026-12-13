@@ -12,7 +12,7 @@ const TF_KEYS = [ 'enabled', 'conn_mode', 'node_url', 'sub_url', 'outbound_json'
 	'router_via_vpn', 'mark', 'self_mark', 'log_level', 'ipv6', 'fakeip6_pool',
 	'show_usage', 'mux_concurrency', 'probe_interval', 'guard', 'block_quic', 'allow_insecure',
 	'lists_update', 'dns_route', 'on_failure', 'node_urls', 'lang', 'update_check',
-	'auto_update', 'auto_update_hour' ];
+	'auto_update', 'auto_update_hour', 'xray_memlimit', 'xray_root' ];
 // Опции с ключом: ими различаются «поделиться настройкой» и «отдать доступ».
 // Адрес DNS и имя подключения -- тоже: в адресе DoH бывает личный
 // идентификатор, а выгрузку «без ключа» обещано можно показывать (Ф9, п1-9).
@@ -22,6 +22,8 @@ const TF_SECRET = [ 'node_url', 'node_urls', 'sub_url', 'outbound_json', 'conn_l
 const TF_LIST = [ 'preset', 'interface', 'node_urls' ];
 // Снятые настройки прежних версий: выгрузка 0.3 их несёт, это не ошибка.
 const TF_GONE = [ 'redirect_port' ];
+// Хвост выгрузки: по нему видно, что файл не обрезан.
+const TF_END = '# конец выгрузки: ';
 
 function tf_has(a, k) { return index(a, k) >= 0; }
 
@@ -36,6 +38,14 @@ function tf_lines(t) {
 function tf_routes() {
 	let all = cursor().get_all('byway') ?? {}, r = [];
 	for (let n in all) if (all[n]['.type'] == 'route') push(r, all[n]);
+	return sort(r, (a, b) => a['.index'] - b['.index']);
+}
+
+// Устройства -- тем же порядком: экспорт обязан нести не только ключевые
+// направления, но и «целиком в VPN / мимо» (0.4.3).
+function tf_devices() {
+	let all = cursor().get_all('byway') ?? {}, r = [];
+	for (let n in all) if (all[n]['.type'] == 'device') push(r, all[n]);
 	return sort(r, (a, b) => a['.index'] - b['.index']);
 }
 
@@ -77,9 +87,26 @@ function cmd_export(nokey) {
 		print('[route:', n, ']\n');
 		print('label=', s.label ?? '', '\n');
 		print('enabled=', s.enabled ?? '1', '\n');
+		// Тип направления и интерфейс -- с 0.4.3; без них после переноса
+		// interface/direct/block становились «ключом» и пропускались.
+		print('type=', s.type ?? 'key', '\n');
+		if ((s.type ?? '') == 'interface') print('interface=', s.interface ?? '', '\n');
 		print('[routelist:', n, ']\n');
 		tf_list_body(getenv('BW_ROUTES') + '/' + n + '.lst');
 	}
+	// Устройства -- своим разделом: ip, mode, enabled.
+	for (let s in tf_devices()) {
+		let n = s['.name'];
+		print('[device:', n, ']\n');
+		print('ip=', s.ip ?? '', '\n');
+		print('mode=', s.mode ?? 'vpn', '\n');
+		print('enabled=', s.enabled ?? '1', '\n');
+	}
+	// Хвост с числами: обрезанный файл принимался за полный, и списки
+	// заменялись частично (аудит 0.4.3). По числам приём видит потерю.
+	print('# конец выгрузки: domains=', lj_count(lists + '/domains.lst'),
+	      ' subnets=', lj_count(lists + '/subnets.lst'),
+	      ' routes=', length(tf_routes()), ' devices=', length(tf_devices()), '\n');
 }
 
 // Копия до правки: конфиг (с ключом -- 600 в каталоге 700) и списки. Ради
@@ -88,29 +115,33 @@ function cmd_export(nokey) {
 // на место «прежнего» (Ф9, п2-4). Ложь -- копии нет, приём не начинать.
 function tf_backup(bak) {
 	let lists = getenv('BW_LISTS'), routes = getenv('BW_ROUTES');
-	fs.mkdir(bak, 0700);
-	fs.chmod(bak, 0700);
-	fs.unlink(bak + '/config');
-	let c = fs.readfile(getenv('BW_CONF'));
-	// Каталог 700: файл с ключом до chmod никому не виден.
-	if (c != null && !put_file(bak + '/config', c, 0600)) return false;
+	if (!fs.stat(bak) && !fs.mkdir(bak, 0700)) return false;
+	if (!fs.chmod(bak, 0700)) return false;
 	// Ключи -- своим файлом рядом (Ф9, п1-12); нет его -- и копии нет.
-	fs.unlink(bak + '/config_key');
-	let ck = fs.readfile('/etc/config/' + KEY_PKG);
-	if (ck != null && !put_file(bak + '/config_key', ck, 0600)) return false;
+	let config = { config: getenv('BW_CONF'), config_key: (getenv('BW_UCI_DIR') || '/etc/config') + '/' + KEY_PKG };
+	for (let name, src in config) {
+		fs.unlink(bak + '/' + name);
+		if (!fs.stat(src)) continue;
+		let t = fs.readfile(src);
+		if (t == null || !put_file(bak + '/' + name, t, 0600)) return false;
+	}
 	for (let l in [ 'domains.lst', 'subnets.lst' ]) {
-		let t = fs.readfile(lists + '/' + l);
-		if (t != null && !put_file(bak + '/' + l, t)) return false;
+		let st = fs.stat(lists + '/' + l);
+		fs.unlink(bak + '/' + l);
+		if (st) {
+			let t = st.type == 'file' ? fs.readfile(lists + '/' + l) : null;
+			if (t == null || !put_file(bak + '/' + l, t, st.mode & 0777)) return false;
+		}
 	}
 	// Списки направлений -- каждый раз заново: копия прошлого приёма вернула
 	// бы при отказе чужие списки.
-	run([ 'rm', '-rf', bak + '/routes' ]);
-	fs.mkdir(bak + '/routes', 0700);
-	fs.chmod(bak + '/routes', 0700);
-	for (let f in fs.lsdir(routes) ?? [])
-		if (substr(f, -4) == '.lst' && fs.stat(routes + '/' + f)?.type == 'file' &&
-		    !put_file(bak + '/routes/' + f, fs.readfile(routes + '/' + f) ?? ''))
-			return false;
+	if (run([ 'rm', '-rf', bak + '/routes' ]).code != 0 || !fs.mkdir(bak + '/routes', 0700)) return false;
+	for (let f in fs.lsdir(routes) ?? []) {
+		let st = fs.stat(routes + '/' + f);
+		if (substr(f, -4) != '.lst' || st?.type != 'file') continue;
+		let t = fs.readfile(routes + '/' + f);
+		if (t == null || !put_file(bak + '/routes/' + f, t, st.mode & 0777)) return false;
+	}
 	return true;
 }
 
@@ -125,7 +156,7 @@ function tf_name(h) {
 // routelist.N -- массивы строк; routes -- имена по порядку. Раздел есть, только
 // если в нём была строка. Неизвестный раздел -- НЕ дописывать в предыдущий.
 function tf_parse(text) {
-	let S = { routes: [] }, cur = null;
+	let S = { routes: [], devices: [] }, cur = null;
 	for (let l in tf_lines(text)) {
 		if (match(l, /^\[.*\]$/)) {
 			cur = null;
@@ -136,6 +167,9 @@ function tf_parse(text) {
 			} else if (substr(l, 0, 11) == '[routelist:') {
 				let n = tf_name(l);
 				if (n != null) cur = 'routelist.' + n;
+			} else if (substr(l, 0, 8) == '[device:') {
+				let n = tf_name(l);
+				if (n != null) { push(S.devices, n); cur = 'device.' + n; }
 			}
 			continue;
 		}
@@ -162,24 +196,58 @@ function tf_text(lines) {
 function tf_val_ok(k, v) {
 	if (v === '') return true;
 	if (k == 'mark') return match(v, /^0x[0-9a-fA-F]{1,8}$/) != null && hex(substr(v, 2)) != 0;
-	if (k == 'tproxy_port' || k == 'local_proxy_port') return g_port_ok(v);
 	if (k == 'dns_listen') return match(v, /^127\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$/) != null && v != '127.0.0.1';
 	if (k == 'fakeip_pool') return g_pool_sane(v, true);
+	if (k == 'fakeip6_pool') return g_pool6_ok(v);
+	// Остальное -- меркой byway set: прежде чужая выгрузка клала
+	// conn_mode=bogus, on_failure=bogus, auto_update_hour=99, и сборка молча
+	// заменяла их умолчанием (аудит 0.4.3).
+	for (let s in c_sets()) {
+		if (s[0] != k) continue;
+		if (s[1] == 'f') return c_flag(v) != null;
+		if (s[1] == 'e') return index(split(s[2], ' '), v) >= 0;
+		if (s[1] == 'r') return match(v, regexp(s[2])) != null;
+		if (s[1] == 'l') return match(v, /^[A-Za-z0-9._-]+( [A-Za-z0-9._-]+)*$/) != null;
+		return true;
+	}
 	return true;
 }
 
 function cmd_import(src, nokey) {
 	nokey = nokey == '1';
+	// Чтение целиком на 128-256 МБ роутере: файл в десятки МБ съедал память
+	// (аудит 0.4.3). Своя выгрузка с большими списками -- единицы МБ.
+	let sz = fs.stat(src)?.size ?? 0;
+	if (sz > 8 * 1024 * 1024) dief('файл выгрузки больше 8 МБ (%s байт): это не выгрузка byway', sz);
 	let text = fs.readfile(src);
 	if (text == null) dief('не читается: %s', src);
 	if (substr(text, 0, 14) != '# byway export') die('это не выгрузка byway: в первой строке нет заголовка');
+	// Хвост с числами: без него обрезанный файл принимался за полный, и
+	// списки заменялись частично (аудит 0.4.3). Старый файл без хвоста
+	// принимаем, но говорим.
+	let foot = null;
+	for (let l in split(text, '\n')) if (index(l, TF_END) == 0) foot = l;
+	if (foot == null) warn('в выгрузке нет строки «конец выгрузки» — файл мог обрезаться; принято то, что есть');
 	let lists = getenv('BW_LISTS'), routes = getenv('BW_ROUTES');
-	if (!tf_backup(lists + '/before-import')) die('на флеше нет места на копию для отката — настройки из файла не приняты, прежние на месте');
+	let bak = lists + '/before-import', pending = bak + '/.pending';
+	if (fs.stat(pending) || !tf_backup(bak) || !put_file(pending, '', 0600)) die('на флеше нет места на копию для отката — настройки из файла не приняты, прежние на месте');
 	// Выгрузка с ключом разбирается в памяти, не во временный каталог.
 	let S = tf_parse(text);
+	if (foot != null) {
+		let want = {};
+		for (let f in split(substr(foot, length(TF_END)), ' ')) {
+			let e = index(f, '=');
+			if (e > 0) want[substr(f, 0, e)] = int(substr(f, e + 1));
+		}
+		for (let k in [ 'routes', 'devices' ]) {
+			let got = k == 'routes' ? length(S.routes ?? []) : length(S.devices ?? []);
+			if (want[k] != null && want[k] != got)
+				warnf('выгрузка короче, чем записано в конце (%s: %s из %s) — принято частично', k, got, want[k]);
+		}
+	}
 	// Файлы списков -- сперва все во временные рядом, потом разом на место:
 	// обрезанный нехваткой места не встаёт вместо рабочего (Ф9, п2-4).
-	let c = cursor(), n = 0, skip = '', W = [], kready = false;
+	let c = cursor(), n = 0, skip = '', W = {}, kready = false;
 	for (let l in S.settings ?? []) {
 		if (l === '') continue;
 		let e = index(l, '=');
@@ -213,14 +281,10 @@ function cmd_import(src, nokey) {
 	if (skip !== '') warnf('настройки неизвестны и пропущены:%s', skip);
 	// Пустой раздел (ни строки) -- «про список речи не было».
 	for (let l in [ 'domains', 'subnets' ])
-		if (S[l] != null) push(W, [ lists + '/' + l + '.lst', tf_text(S[l]) ]);
+		if (S[l] != null) W[l + '.lst'] = tf_text(S[l]);
 	// Направления заменяются целиком; нет раздела -- прежние на месте.
 	if (length(S.routes)) {
-		for (let s in tf_routes()) {
-			let o = s['.name'], t = fs.readfile(routes + '/' + o + '.lst');
-			if (t != null) put_file(lists + '/before-import/routes/' + o + '.lst', t);
-			c.delete('byway', o);
-		}
+		for (let s in tf_routes()) c.delete('byway', s['.name']);
 		if (!fs.stat(routes)) fs.mkdir(routes, 0755);
 		for (let rn in S.routes) {
 			// Имя занято секцией другого типа (main и прочие): присвоение
@@ -234,17 +298,56 @@ function cmd_import(src, nokey) {
 			for (let l in S['route.' + rn] ?? []) {
 				if (substr(l, 0, 6) == 'label=') c.set('byway', rn, 'label', substr(l, 6));
 				else if (substr(l, 0, 8) == 'enabled=') c.set('byway', rn, 'enabled', substr(l, 8));
+				else if (substr(l, 0, 5) == 'type=') {
+					let t = substr(l, 5);
+					if (t in [ 'key', 'interface', 'direct', 'block' ]) c.set('byway', rn, 'type', t);
+					else warnf('направление «%s»: тип «%s» не понят — остался ключом', rn, t);
+				}
+				else if (substr(l, 0, 10) == 'interface=') c.set('byway', rn, 'interface', substr(l, 10));
 			}
-			push(W, [ routes + '/' + rn + '.lst', S['routelist.' + rn] != null ? tf_text(S['routelist.' + rn]) : '' ]);
+			W['routes/' + rn + '.lst'] = S['routelist.' + rn] != null ? tf_text(S['routelist.' + rn]) : '';
 			n++;
 		}
 	}
-	for (let w in W)
-		if (fs.writefile(w[0] + '.new', w[1]) !== length(w[1])) {
-			for (let x in W) fs.unlink(x[0] + '.new');
-			die('на флеше нет места: настройки из файла не приняты, прежние на месте');
+	// Устройства: раздел есть -- правим перечисленные, остальные не трогаем.
+	for (let dn in (S.devices ?? [])) {
+		let ty = c.get('byway', dn);
+		if (ty != null && ty != 'device') {
+			warnf('устройство «%s» пропущено: имя занято настройкой byway', dn);
+			continue;
 		}
-	for (let w in W) fs.rename(w[0] + '.new', w[0]);
+		c.set('byway', dn, 'device');
+		for (let l in S['device.' + dn] ?? []) {
+			if (substr(l, 0, 3) == 'ip=') {
+				let v = substr(l, 3);
+				if (lj_v4_ok(v, true)) c.set('byway', dn, 'ip', v);
+				else warnf('устройство «%s»: адрес «%s» не годится — пропущено', dn, v);
+			}
+			else if (substr(l, 0, 5) == 'mode=') {
+				let v = substr(l, 5);
+				if (v in [ 'vpn', 'direct' ]) c.set('byway', dn, 'mode', v);
+				else warnf('устройство «%s»: режим «%s» не понят (нужно vpn или direct) — пропущено', dn, v);
+			}
+			else if (substr(l, 0, 8) == 'enabled=') c.set('byway', dn, 'enabled', substr(l, 8));
+		}
+		n++;
+	}
+	let targets = {};
+	for (let name in keys(W)) {
+		let dst = substr(name, 0, 7) == 'routes/' ? routes + '/' + substr(name, 7) : lists + '/' + name;
+		let st = fs.stat(dst);
+		if (st && st.type != 'file') dief('список не заменён: %s', dst);
+		targets[name] = dst;
+	}
+	// План нужен и оболочке: сигнал или отказ сборки приходит после записи файлов.
+	if (!put_file(pending, join('\n', keys(targets)) + '\n', 0600))
+		die('на флеше нет места: настройки из файла не приняты, прежние на месте');
+	for (let name, dst in targets)
+		if (fs.writefile(dst + '.import-new', W[name]) !== length(W[name]))
+			dief('список не заменён: %s', dst);
+	for (let name, dst in targets)
+		if (!fs.rename(dst + '.import-new', dst))
+			dief('список не заменён: %s', dst);
 	// save() без довода: save('byway') на ucode 22.03 отвечает «Invalid argument».
 	if (!c.save()) dief('настройки не записаны в UCI: %s', c.error() ?? '?');
 	sayf('принято настроек: %s', n);

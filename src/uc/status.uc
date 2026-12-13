@@ -3,6 +3,8 @@
 // «ключ<таб>состояние<таб>подробность». Пути и номера от shell -- в BW_*.
 
 const ST_TABLE = 'byway';
+// Номер таблицы не больше 255: busybox ip на 1602 отвечает 'invalid argument
+// to table ID' (2026-09-03).
 const ST_RT = '100';
 const ST_BLOCK = '/var/run/byway-blocked';
 
@@ -47,6 +49,41 @@ function st_mark() {
 	return sprintf('0x%x', hex(substr(m, 2)));
 }
 
+// Заворот IPv6 выключен по умолчанию (как у passwall, OpenClash).
+function pl_v6on() { return u('ipv6') == '1'; }
+
+function pl_has_table(t) { return run([ 'nft', 'list', 'table', 'inet', t ]).code == 0; }
+
+// Образец по fwmark и таблице, а не по «lookup 100»: чужой tproxy (openclash,
+// passwall, nikki) занимает ту же таблицу. Конец закреплён: «lookup 100»
+// совпадает и с «lookup 1000».
+function pl_rule_re(m) {
+	return regexp('fwmark ' + m + '(/' + m + ')?[[:space:]]+lookup ' + ST_RT + '([[:space:]]|$)');
+}
+function pl_has_rule(fam, re) {
+	for (let l in split(run([ 'ip', ...fam, 'rule', 'show' ]).out, '\n')) if (match(l, re)) return true;
+	return false;
+}
+
+function pl_has_route6() {
+	// BusyBox на 22.03.7 не показывает существующий маршрут по номеру таблицы.
+	let prefix = 'local default dev lo table ' + ST_RT + ' ';
+	let rt = run([ 'ip', '-6', 'route', 'list', 'table', 'all' ]).out;
+	for (let l in split(rt, '\n')) if (substr(l + ' ', 0, length(prefix)) == prefix) return true;
+	return false;
+}
+
+function pl_policy_rules() {
+	let re = pl_rule_re(st_mark());
+	return pl_has_rule([], re) && (!pl_v6on() || pl_has_rule([ '-6' ], re));
+}
+
+function pl_policy_routes() {
+	let rt = split(run([ 'ip', 'route', 'show', 'table', ST_RT ]).out, '\n');
+	return length(filter(rt, (l) => substr(l, 0, 13) == 'local default')) > 0 &&
+	       (!pl_v6on() || pl_has_route6());
+}
+
 // pid движка по pid-файлу procd; через ujail -- потомок обёртки. /proc
 // подтверждает, что это наш Xray с нашим конфигом (xray_pid в core/util.sh).
 function st_xray_pid() {
@@ -84,10 +121,12 @@ function st_plain_first(file) {
 	return '';
 }
 
-// Ответы nslookup у резолвера 127.0.0.1: последнее поле строк Address.
-function st_resolve(d) {
+// Ответы nslookup: последнее поле строк Address.
+function st_resolve(d, server) {
 	let r = [];
-	for (let l in split(run([ 'nslookup', d, '127.0.0.1' ]).out, '\n'))
+	// Только A: пул подставных адресов -- IPv4, а AAAA уходил из Xray к DoH и
+	// ждал его таймаута (status 3 с вместо 0,5 при медленном DoH, 2026-11-12).
+	for (let l in split(run([ 'nslookup', '-type=a', d, server ?? '127.0.0.1' ]).out, '\n'))
 		if (substr(l, 0, 7) == 'Address') {
 			let f = split(trim(l), /[ \t]+/);
 			push(r, f[length(f) - 1]);
@@ -95,8 +134,8 @@ function st_resolve(d) {
 	return r;
 }
 
-function st_fake_of(d, pool) {
-	for (let a in st_resolve(d)) if (st_in_pool(a, pool)) return a;
+function st_fake_of(d, pool, server) {
+	for (let a in st_resolve(d, server)) if (st_in_pool(a, pool)) return a;
 	return '';
 }
 
@@ -150,10 +189,16 @@ function cmd_status(arg) {
 	if (mode == 'urltest' && cst) {
 		print(_f('подключение автовыбор из %s ключей\n', tags));
 		// Активный ключ виден только по журналу обращений; цифра обязательна:
-		// иначе ловится «proxy-» из «tproxy-in».
-		let act = '';
-		for (let m in match(run([ 'tail', '-200', getenv('BW_ACCESS') ]).out, /proxy-[0-9]+/g) ?? []) act = m[0];
-		if (act !== '') print(_f('сейчас      %s\n', act));
+		// иначе ловится «proxy-» из «tproxy-in». В «всё через VPN» журнал не
+		// пишется вовсе — тогда честно говорим, а не ищем в пустом файле
+		// (аудит 0.4.3).
+		if (u('list_mode') == 'all') {
+			print(_t('сейчас      активный ключ не виден: в режиме «всё через VPN» журнал обращений не пишется\n'));
+		} else {
+			let act = '';
+			for (let m in match(run([ 'tail', '-200', getenv('BW_ACCESS') ]).out, /proxy-[0-9]+/g) ?? []) act = m[0];
+			if (act !== '') print(_f('сейчас      %s\n', act));
+		}
 	} else if (cst) {
 		print(_f('транспорт   %s / %s%s\n', net || '?', sec || '?', mux !== '' ? ', mux=' + mux : ''));
 		// Метка -- из ссылки: в конфиг Xray её не пишет. Строка -- всегда, когда
@@ -178,8 +223,18 @@ function cmd_status(arg) {
 			print(_t('ВНИМАНИЕ    трафик перечисленных сетей мимо VPN ЗАКРЫТ: туннеля нет, так велит «не пускать мимо VPN»\n'));
 		else if (b == 'none')
 			print(_t('ВНИМАНИЕ    «не пускать мимо VPN» включено, но закрывать было нечего — трафик идёт НАПРЯМУЮ\n'));
-		else
-			print(_t('ВНИМАНИЕ    доступ к списку ЗАКРЫТ: туннеля нет, так велит «не пускать мимо VPN»\n'));
+		else {
+			// .parts говорит, что именно закрыто: без него «ЗАКРЫТ» печатался,
+			// когда закрыты одни подсети, а домены открыты (аудит 0.4.3).
+			let p = fs.readfile(ST_BLOCK + '.parts') ?? '';
+			let hasc = index(p, 'conf') >= 0, hast = index(p, 'table') >= 0;
+			if (hasc && !hast)
+				print(_t('ВНИМАНИЕ    закрыты домены списка, подсети идут НАПРЯМУЮ: туннеля нет\n'));
+			else if (hast && !hasc)
+				print(_t('ВНИМАНИЕ    закрыты только подсети, домены списка открыты: туннеля нет\n'));
+			else
+				print(_t('ВНИМАНИЕ    доступ к списку ЗАКРЫТ: туннеля нет, так велит «не пускать мимо VPN»\n'));
+		}
 	}
 	if (arg == '--short') return;
 
@@ -200,36 +255,50 @@ function cmd_status(arg) {
 			if (substr(e, 0, 11) == 'GOMEMLIMIT=') lim = substr(e, 11);
 		print(_f('память      %s МБ, предел %s\n', rss ? int(int(rss[1]) / 1024) : '?', lim || _t('не задан')));
 	}
-	let nr = 0, all = cursor().get_all('byway') ?? {};
-	for (let n in all) if (all[n]['.type'] == 'route' && all[n].enabled != '0') nr++;
+	let nr = 0, nd = 0, nskip = 0, all = cursor().get_all('byway') ?? {};
+	for (let n in all) {
+		let s = all[n];
+		if (s['.type'] == 'route' && s.enabled != '0') {
+			let t = s.type ?? 'key';
+			// Направление, которое сборка пропустит (тип не понят, у interface
+			// нет имени), не должно считаться рабочим (аудит 0.4.3).
+			if (!(t in [ 'key', 'interface', 'direct', 'block' ])) nskip++;
+			else if (t == 'interface' && !match(s.interface ?? '', /^[A-Za-z0-9_.-]{1,15}$/)) nskip++;
+			else nr++;
+		}
+		if (s['.type'] == 'device' && s.enabled != '0') nd++;
+	}
 	if (nr > 0) print(_f('направления %s со своим выходом\n', nr));
+	if (nskip > 0) print(_f('ВНИМАНИЕ    направлений пропущено сборкой: %s — тип не понят или нет имени интерфейса\n', nskip));
+	if (nd > 0) print(_f('устройства   %s с особым выходом\n', nd));
 
 	// Три опоры перехвата: таблица (точное имя: «inet byway_block» -- другая),
 	// правило, маршрут. Правило без маршрута уводит пакет настоящим адресом.
 	let nt = run([ 'nft', 'list', 'table', 'inet', ST_TABLE ]);
 	print(_f('таблица nft %s\n', nt.code == 0 ? _t('есть') : _t('НЕТ')));
-	let mk = st_mark(), rule = false;
-	for (let l in split(run([ 'ip', 'rule', 'show' ]).out, '\n'))
-		if (match(l, regexp('fwmark ' + mk + '(/' + mk + ')?[ \t]+lookup ' + ST_RT + '([ \t]|$)'))) rule = true;
-	print(_f('ip rule     %s\n', rule ? _t('есть') : _t('НЕТ')));
-	let route = false;
-	for (let l in split(run([ 'ip', 'route', 'show', 'table', ST_RT ]).out, '\n'))
-		if (substr(l, 0, 13) == 'local default') route = true;
-	print(_f('маршрут     %s\n', route ? _t('есть') : _t('НЕТ')));
+	// Отказ провайдера выглядел как проблема ключа: health через 25 с говорил
+	// «связь с VPN не отвечает» (аудит 0.4.3).
+	if (trim(run([ 'ip', 'route', 'show', 'default' ]).out) === '')
+		print(_t('ВНИМАНИЕ    нет маршрута по умолчанию (WAN): туннель не встанет\n'));
+	print(_f('ip rule     %s\n', pl_policy_rules() ? _t('есть') : _t('НЕТ')));
+	print(_f('маршрут     %s\n', pl_policy_routes() ? _t('есть') : _t('НЕТ')));
 	let srv = join(' ', dm_servers());
 	print(_f('dnsmasq ->  %s\n', srv !== '' ? srv : _t('провайдер')));
 	if (p !== '') {
-		// Домен -- из своего списка: чужой тестовый давал «не выдаётся».
-		let d = st_plain_first(getenv('BW_MERGED') ?? '');
+		let d = getenv('BW_PROBE') ?? '';
 		if (d !== '') {
 			let a = st_fake_of(d, st_pool());
 			print(a !== '' ? _f('fakeip      %s -> %s\n', d, a) : _f('fakeip      НЕ выдаётся на %s\n', d));
 		}
-		// Только правила tproxy: счётчики QUIC и закрытого порта считали бы
-		// тот же пакет второй раз.
+		// Только правила перехвата: счётчики QUIC и закрытого порта считали бы
+		// тот же пакет второй раз, а порт «напрямую» (сети вне interface) —
+		// это не туннель (аудит 0.4.3).
+		let tp = u('tproxy_port');
+		if (!g_port_ok(tp)) tp = '1602';
+		let re = regexp('tproxy ip6? to :' + tp + '( |$)');
 		let c = 0;
 		for (let l in split(nt.out, '\n'))
-			if (index(l, 'tproxy') >= 0)
+			if (match(l, re) != null)
 				for (let m in match(l, /packets ([0-9]+)/g) ?? []) c += int(m[1]);
 		print(_f('в tproxy    %s пакетов\n', c));
 	}
@@ -379,11 +448,8 @@ function cmd_health() {
 	                   '--proxy', 'http://127.0.0.1:' + lp, 'https://' + probe + '/' ]).out);
 	// Прокси-вход и fakedns живут и без обвязки: без таблицы, правила и
 	// маршрута трафик дома идёт мимо туннеля, а проверка была зелёной (Ф9,
-	// п2-32). Имена -- как в uc/plumb.uc (PL_TABLE, PL_RT): он собран позже.
-	let m = st_mark();
-	let plumbed = run([ 'nft', 'list', 'table', 'inet', 'byway' ]).code == 0 &&
-		match(run([ 'ip', 'rule', 'show' ]).out, regexp('fwmark ' + m + '(/' + m + ')?[[:space:]]+lookup 100([[:space:]]|$)')) != null &&
-		index(run([ 'ip', 'route', 'show', 'table', '100' ]).out, 'local default') >= 0;
+	// п2-32).
+	let plumbed = pl_has_table(ST_TABLE) && pl_policy_rules() && pl_policy_routes();
 	if ((c || '000') == '000') hl_fail('tunnel', _t('трафик не проходит'));
 	else if (!plumbed) hl_fail('tunnel', _t('перехвата нет: трафик дома идёт мимо туннеля'));
 	else print(_t('tunnel\tok\tтрафик проходит\n'));

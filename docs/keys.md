@@ -34,6 +34,7 @@ JSON.
 | [VMess](https://xtls.github.io/ru/config/outbounds/vmess.html) | `vmess://` | — |
 | [Shadowsocks](https://xtls.github.io/ru/config/outbounds/shadowsocks.html) | `ss://` | — |
 | [SOCKS5](https://xtls.github.io/ru/config/outbounds/socks.html) | `socks://` | — |
+| [HTTP-прокси](https://xtls.github.io/ru/config/outbounds/http.html) | `http://` | — |
 | [Hysteria2](https://xtls.github.io/ru/config/outbounds/hysteria.html) | `hysteria2://`, `hy2://` | Xray-core 26.3.27 и новее |
 | [WireGuard](https://xtls.github.io/ru/config/outbounds/wireguard.html) | `wireguard://`, `wg://` | — |
 
@@ -109,6 +110,18 @@ socks://user:pass@example.com:1080#Name
 Некоторые клиенты кодируют `user:pass` в base64 (`socks://dXNlcjpwYXNz@…`).
 byway такую форму раскодирует.
 
+### HTTP-прокси
+
+```
+http://user:pass@example.com:8080#Name
+http://example.com:8080#Name
+```
+
+Логин и пароль — как у SOCKS5, могут отсутствовать, форма в base64 тоже
+раскодируется. Транспорта и защиты у HTTP-прокси нет: соединение идёт по
+голому TCP. `https://` byway не принимает — Xray-core не умеет TLS до
+HTTP-прокси; нужен `http://` или «Свой конфиг».
+
 ### Hysteria2
 
 ```
@@ -160,9 +173,9 @@ wg://example.com:51820?pk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA%3D&peer_pk
 ### Чего нет
 
 `tuic://` и `hysteria://` первой версии в Xray-core отсутствуют; byway отвечает
-«в Xray-core нет; из похожего есть hysteria2». У HTTP(S)-прокси нет вида
-ссылки, а MASQUE и XDRIVE byway по ссылке не разбирает: всё это подключается
-через «Свой конфиг». Плагины Shadowsocks не переносятся (см.
+«в Xray-core нет; из похожего есть hysteria2». `https://` (HTTP-прокси поверх
+TLS) не поддержан, а MASQUE и XDRIVE byway по ссылке не разбирает: всё это
+подключается через «Свой конфиг». Плагины Shadowsocks не переносятся (см.
 выше). На любую другую схему — «неизвестный вид ссылки».
 
 ## Параметры ссылки
@@ -184,6 +197,7 @@ wg://example.com:51820?pk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA%3D&peer_pk
 | `mode` | grpc: `multi` включает multiMode; xhttp: режим | — |
 | `authority` | grpc | — |
 | `extra` | xhttp, объект JSON | — |
+| `fm` | finalmask, объект JSON (см. ниже) | — |
 | `pbk`, `sid`, `spx`, `pqv` | Reality | — |
 | `flow` | vless | — |
 | `encryption` | vless | `none` |
@@ -225,6 +239,12 @@ JSON, а не строкой. Скобки и кавычки в нём зако�
 `extra` могло бы закрыть `xhttpSettings` раньше времени и переписать соседние
 поля, вплоть до адреса сервера и защиты, а `run -test` принял бы результат.
 Синтаксис внутри объекта проверяет ядро.
+
+**`fm` — finalmask.** Объект JSON с масками обфускации: `{ "tcp": […], "udp": […], "quicParams": {…} }`.
+Нужен Xray-core 26.3.27 и новее — на старом ядре byway отказывает. Маски
+hysteria2, собранные из `obfs` и `mport` (salamander, udphop), сливаются с
+масками из `fm`; повтор одной и той же маски отбрасывается с предупреждением.
+Форма — как у `extra`: ровно один объект JSON, не длиннее 4096 знаков.
 
 **kcp.** Xray-core с 26.1.31 убрал из kcp поля `header` и `seed` (замена —
 `finalmask`). На таком ядре byway в конфиг их не пишет и предупреждает: сервер
@@ -312,6 +332,7 @@ byway спрашивает версию у самого ядра (`xray version`
 | транспорт httpupgrade | 1.8.24 | предупреждение |
 | шифрование VLESS | 25.8.29 | отказ |
 | Hysteria2 | 26.3.27 | отказ |
+| `fm` (finalmask) | 26.3.27 | отказ |
 | `pcs`, `pinSHA256`, `vcn` | 26.3.27 | отказ |
 | `allowInsecure`, `insecure` | 26.3.27 | без `allow_insecure 1` — отказ, с ней пишется; с этой версии без `pcs`/`vcn` — отказ |
 | `obfs=salamander` | 26.7.11 | отказ |
@@ -320,7 +341,7 @@ byway спрашивает версию у самого ядра (`xray version`
 | h2/http, quic | удалены | отвергает ядро |
 
 При отказе byway называет установленную версию. Для шифрования VLESS,
-hysteria2, salamander и pcs/vcn он печатает и команду обновления
+hysteria2, `fm` (finalmask), salamander и pcs/vcn он печатает и команду обновления
 `byway core tested`, для xhttp советует обновить Xray-core или взять ключ на
 ws.
 
@@ -376,8 +397,13 @@ trojan, shadowsocks и socks его нет: mux — расширение Xray, �
 (`outbound_json`) хранятся отдельно от остальных настроек — в
 `/etc/config/byway_key` с правами 600: `uci get byway_key.main.node_url`. Права
 на них в панели — отдельная группа `luci-app-byway-key`: пользователь rpcd с
-одной группой `luci-app-byway` управляет списками и настройками, но ключ не
-видит и не меняет, выгрузка и приём у него — без ключа. Старые значения из
+одной группой `luci-app-byway` управляет списками и настройками, но ключ в
+`byway_key` не видит и не меняет, выгрузка и приём у него — без ключа.
+Оговорка: пока `byway_key` пуст (ключ ещё не задан), запись
+`byway.main.node_url`/`node_urls` он сделать может, и byway перенесёт её как
+действующий ключ. То есть права на настройки дают и ключ, пока тот не задан;
+после первого ключа такая запись не принимается, byway говорит об этом и
+стирает её. Старые значения из
 `/etc/config/byway` byway переносит сам при первой команде; ключ, вписанный
 туда поверх уже заданного, не принимается — byway говорит об этом и стирает
 его. Менять ключ — `byway key` или панелью.

@@ -212,6 +212,39 @@ return view.extend({
 		o.default = '0';
 		o.rmempty = false;
 
+		/* ── Устройства ── */
+		var ds = m.section(form.GridSection, 'device', _('Устройства'),
+			_('Какие устройства идут через VPN целиком, а какие — мимо. Режим перекрывает и списки, и «.ru напрямую». Адрес устройства виден в «Сеть → DHCP и DNS → Активные аренды»; статический адрес лучше закрепить там же. Сеть устройства должна входить в «Сети, которые пользуются VPN» на вкладке «Основное», иначе правило не сработает. Правило — по адресу IPv4: если аренда сменится, устройство выпадет из правила, а IPv6-трафик пойдёт общим перехватом. Перекрывает и направление «Заблокировать» — это сильнее списка.'));
+		ds.addremove = true;
+		ds.anonymous = false;
+		ds.sortable = false;
+		ds.addbtntitle = _('Добавить устройство');
+		ds.modaltitle = function (section_id) {
+			/* Имя секции — cfg0a1b2c: три устройства неразличимы (аудит 0.4.3). */
+			var a = uci.get('byway', section_id, 'ip');
+			return _('Устройство') + (a ? ' — ' + a : '');
+		};
+
+		o = ds.option(form.Value, 'ip', _('Адрес'));
+		/* cidr4, а не ip4addr: сборка принимает и адрес, и подсеть (/28),
+		   а вкладка с подсетью, заведённой из консоли, не сохранялась
+		   (аудит 0.4.3). */
+		o.datatype = 'cidr4';
+		o.placeholder = '192.168.1.50';
+
+		o = ds.option(form.ListValue, 'mode', _('Режим'));
+		o.value('vpn', _('Через VPN'));
+		o.value('direct', _('Мимо'));
+		o.default = 'vpn';
+		o.rmempty = false;
+		o.cfgvalue = function (section_id) {
+			return uci.get('byway', section_id, 'mode') || 'vpn';
+		};
+
+		o = ds.option(form.Flag, 'enabled', _('Включено'));
+		o.default = '1';
+		o.rmempty = false;
+
 		return m.render();
 	},
 

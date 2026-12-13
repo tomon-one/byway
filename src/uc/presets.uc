@@ -62,7 +62,7 @@ function ps_fetch(urls, target, kind, name) {
 	let cap = kind == 'net' ? 20000 : 200000;
 	let form = kind == 'net' ?
 		'grep -E "^[0-9]{1,3}(\\.[0-9]{1,3}){3}(/[0-9]{1,2})?$"' :
-		'grep -E "^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?$" | grep -E "\\.[a-zA-Z]{2,}$"';
+		'grep -E "^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?$" | grep -E "\\.[a-zA-Z]+$|\\.xn--[a-zA-Z0-9-]+$"';
 	let r = run([ 'sh', '-c', 'grep -vE "^[[:space:]]*(//|#|$)" "$1" | tr -d "\\r" | ' +
 	              'sed -e "s/^[[:space:]]*//" -e "s/[[:space:]]*$//" | ' + form + ' | sort -u | ' +
 	              'awk -v cap="$3" -v cf="$1.cnt" \'{ n++; if (n <= cap) print } END { print n+0 > cf }\' > "$2"',

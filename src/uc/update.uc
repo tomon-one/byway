@@ -21,7 +21,7 @@ function up_read(f) { return rtrim(fs.readfile(f) ?? '', '\n'); }
 // «Не скачалось» чаще из-за туннеля: GitHub в списке byway, и при мёртвом
 // туннеле резолвер отдаёт подставной адрес.
 function up_nonet() {
-	if (clock_bad()) return clock_say();
+	if (clock_bad() || clock_future()) return clock_say();
 	if (NT_CERT)
 		return warnf('сертификат GitHub не прошёл проверку (curl 60): часы роутера показывают %s — если они неверны, дождаться синхронизации времени (NTP) или выставить его', trim(run([ 'date', '+%Y-%m-%d %H:%M' ]).out));
 	warn('  GitHub не ответил ни через туннель, ни напрямую, ни по адресам из DoH — проверить связь роутера и повторить');
@@ -228,12 +228,10 @@ function up_tunnel_ok() {
 	return c !== '' && c != '000';
 }
 
-// Движок жив, перехват на месте, резолвер отдаёт fakeip. Пустой список -- не
-// поломка, проверять нечем.
+// Движок жив, перехват на месте, резолвер отдаёт fakeip на пробный домен.
 function up_alive_ok() {
 	if (st_xray_pid() === '' || !pl_has_table(PL_TABLE)) return false;
-	let d = st_plain_first(mg_path('domains'));
-	return d === '' || st_fake_of(d, st_pool()) !== '';
+	return st_fake_of(getenv('BW_PROBE'), st_pool()) !== '';
 }
 
 // Дождаться туннеля, до 150 с: обвязку после старта поднимает фоновый цикл
@@ -266,6 +264,18 @@ function up_die(msg) {
 
 // Прежняя версия целиком -- в архив на флеш: откат одного скрипта оставлял
 // новые init, панель и словарь при старом byway. Только существующие пути.
+// Номер версии по самой программе: в prev.tgz его нет, а без него откат
+// возвращал то же, что стоит, и говорил «прежняя версия возвращена».
+function up_binver(f) {
+	let t = fs.readfile(f);
+	if (t == null) return '';
+	for (let l in split(t, '\n')) {
+		let m = match(l, /^BYWAY_NUM="([^"]+)"/);
+		if (m) return m[1];
+	}
+	return '';
+}
+
 function up_snapshot() {
 	let p = [];
 	for (let f in [ '/usr/local/bin/byway', '/etc/init.d/byway', '/usr/local/bin/byway-uninstall',
@@ -277,6 +287,10 @@ function up_snapshot() {
 	if (run([ 'tar', 'czf', UP_PREVSET + '.new', '-C', '/', ...p ]).code == 0 && fs.stat(UP_PREVSET + '.new')?.size &&
 	    fs.rename(UP_PREVSET + '.new', UP_PREVSET)) {
 		fs.chmod(UP_PREVSET, 0600);
+		// Версия, к которой вернёт этот архив: её читает --rollback и install.sh
+		// (чтобы не перезаписать свежую точку отката).
+		fs.writefile(UP_PREVSET + '.ver', up_binver('/usr/local/bin/byway') + '\n');
+		fs.chmod(UP_PREVSET + '.ver', 0600);
 		return true;
 	}
 	fs.unlink(UP_PREVSET + '.new');
@@ -290,6 +304,10 @@ function up_snapshot() {
 // откат оставлял их без ключа (н1-10). Из byway_key -- прочь после записи,
 // чтобы повторное обновление перенесло ключ, заданный уже прежней версией.
 function up_keys_back() {
+	// Как у byway set: чужая незаписанная правка не должна уехать во флеш
+	// вместе с возвратом ключа (аудит 0.4.3).
+	uci_fresh('byway');
+	uci_fresh(KEY_PKG);
 	let c = cursor(), have = [];
 	for (let o in KEY_OPTS) if (c.get(KEY_PKG, 'main', o) != null) push(have, o);
 	if (!length(have)) return;
@@ -321,6 +339,8 @@ function up_restore() {
 		run([ 'mkdir', '-p', substr(d, 0, rpos(d, '/')) ]);
 		if (run([ 'cp', '-p', r + d, d + '.new' ]).code != 0 || !fs.rename(d + '.new', d)) bad = true;
 	}
+	let sub = '/www/luci-static/resources/byway/subscription.js';
+	if (!bad && !fs.stat(r + sub) && fs.lstat(sub) && !fs.unlink(sub)) bad = true;
 	up_rmrf(r);
 	if (bad) { warnf('откат лёг не целиком -- копия в %s', UP_PREVSET); return false; }
 	fs.writefile(UP_BINSUM, split(run([ 'md5sum', '/usr/local/bin/byway' ]).out, ' ')[0] + '\n');
@@ -334,15 +354,18 @@ function up_restore() {
 	// прочь, dnsmasq -- перечитать; версия новее заведёт их при старте.
 	if (index(fs.readfile('/usr/local/bin/byway') ?? '', KEY_PKG) < 0) up_keys_back();
 	let gone = false;
-	for (let n in [ DM_DNS, DM_BLOCK ]) {
-		let f = dm_file(n);
-		if (f !== '' && fs.stat(f)) { fs.unlink(f); gone = true; }
-	}
+	for (let d in dm_dirs())
+		for (let n in [ DM_DNS, DM_BLOCK ]) {
+			let f = d + '/' + n;
+			if (fs.stat(f)) { fs.unlink(f); gone = true; }
+		}
 	if (gone) pl_dns_restart();
 	for (let a in [ [ '/etc/init.d/byway', 'disable' ], [ '/etc/init.d/byway', 'enable' ],
 	                [ '/etc/init.d/rpcd', 'reload' ], [ '/etc/init.d/byway', 'restart' ] ])
 		run(a);
-	say('прежняя версия возвращена');
+	let pv = trim(fs.readfile(UP_PREVSET + '.ver') ?? '');
+	let nv = up_binver('/usr/local/bin/byway');
+	sayf('прежняя версия возвращена: %s', nv !== '' ? nv : (pv !== '' ? pv : _t('номер неизвестен')));
 	return true;
 }
 

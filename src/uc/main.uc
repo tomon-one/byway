@@ -59,11 +59,12 @@ const CMDS = {
 	onoff: function (on) { cmd_onoff(on == '1'); },
 	add: cmd_add,
 	del: cmd_del,
+	'list-write': cmd_list_write,
 };
 
 let _cmd = ARGV[0] ?? '';
 if (CMDS[_cmd] == null) cmd_unknown(_cmd);
 // Ключи прежних версий -- в byway_key при первой же команде (Ф9, п1-12).
 // Частые служебные (перевод init, версия) не трогают UCI.
-if (index([ 'version', 'xlat', 'hfmt', 'parse', 'ucommit' ], _cmd) < 0) key_move();
+if (index([ 'version', 'xlat', 'hfmt', 'parse', 'ucommit', 'list-write' ], _cmd) < 0) key_move();
 CMDS[_cmd](...slice(ARGV, 1));

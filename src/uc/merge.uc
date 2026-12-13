@@ -20,19 +20,6 @@ function mg_routes() {
 	return map(r, (s) => s['.name']);
 }
 
-// Строки направления, разложенные надвое (route_list): dom или net. Строка с
-// пробелом внутри -- формат hosts («0.0.0.0 example.com»), не запись: в
-// отброшенные, не склеивать.
-function mg_route_part(file, want) {
-	let r = [];
-	for (let l in lj_lines(file)) {
-		if (match(l, /[ \t\x0b\x0c]/)) { lj_reject(l); continue; }
-		let net = match(l, /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(\/[0-9]+)?$/) != null;
-		if ((want == 'net') == net) push(r, l);
-	}
-	return r;
-}
-
 // Путь к склейке domains|subnets (собрать, если кэш негоден).
 // Склейка не собралась: soft -- null (перехват уходит в свой отказ), иначе
 // выход словами.
@@ -84,7 +71,7 @@ function mg_path(kind, soft) {
 	LJ_BAD = getenv('BW_BADLIST');
 	LJ_BF = null;
 	for (let r in rts) {
-		let part = mg_route_part(routes + '/' + r + '.lst', dom ? 'dom' : 'net');
+		let part = lj_route_parts(routes + '/' + r + '.lst')[dom ? 'dom' : 'net'];
 		if (length(part)) { t = join('\n', part) + '\n'; want += length(t); got += f.write(t) ?? 0; }
 	}
 	if (LJ_BF) { LJ_BF.close(); LJ_BF = null; }
@@ -104,7 +91,11 @@ function mg_path(kind, soft) {
 		return mg_bad(soft);
 	}
 	let r = run([ 'sh', '-c', 'grep -vE "^[[:space:]]*(//|#|$)" "$1" | tr -d "\\r" | ' +
-	              'sed -e "s/^[[:space:]]*//" -e "s/[[:space:]]*$//" | sort -u > "$1.s" && mv "$1.s" "$2"',
+	              // Префикс domain: снимается ДО sort -u: строка «a.com» и
+	              // «domain:a.com» -- одно и то же, а в правиле были две
+	              // (аудит 0.4.3). Семантика от снятия не меняется: префикс
+	              // вернётся при записи конфига.
+	              'sed -e "s/^[[:space:]]*//" -e "s/[[:space:]]*$//" -e "s/^domain://" | sort -u > "$1.s" && mv "$1.s" "$2"',
 	              'sh', tmp, out ], true);
 	fs.unlink(tmp);
 	if (r.code != 0) { fs.unlink(tmp + '.s'); return mg_bad(soft); }

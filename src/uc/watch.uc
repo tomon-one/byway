@@ -24,6 +24,17 @@ function wt_fresh(f, n) {
 function wt_touch(f) { run([ 'touch', f ]); }
 function wt_read(f) { return rtrim(fs.readfile(f) ?? '', '\n'); }
 
+// Если rpcd пропал посреди сохранения, LuCI не может убрать снимки.
+function wt_list_stages() {
+	let cutoff = time() - 15 * 60;
+	for (let name in fs.lsdir('/var/run') ?? []) {
+		if (!match(name, /^byway-list-save-[a-f0-9]{32}\.(old|new)$/)) continue;
+		let path = '/var/run/' + name;
+		let st = fs.lstat(path);
+		if (st?.type == 'file' && st.mtime <= cutoff) fs.unlink(path);
+	}
+}
+
 // Метка «перехват сняли намеренно» держит сторожа и pulse. Пустая -- сняли
 // руками (`byway plumb off`), держит до plumb on. С номером -- службу
 // остановила замена ядра: умер её процесс (обрыв ssh посреди замены) -- метка
@@ -108,26 +119,36 @@ function wt_restore() {
 // Дешёвый снимок: pid, перехват, резолвер. Таблицу -- по ТОЧНОМУ имени:
 // подстрока совпала бы и с `inet byway_block`.
 function wt_tab() { return length(filter(pl_lines(run([ 'nft', 'list', 'tables' ]).out), (l) => l == 'table inet ' + PL_TABLE)); }
-function wt_rul() {
-	let re = pl_rule_re(pl_mark(false));
-	return length(filter(pl_lines(run([ 'ip', 'rule', 'show' ]).out), (l) => match(l, re) != null));
-}
-// Маршрут -- третья опора: без него помеченный пакет молча гибнет.
-function wt_rt() { return length(filter(pl_lines(run([ 'ip', 'route', 'show', 'table', PL_RT ]).out), (l) => substr(l, 0, 13) == 'local default')); }
 function wt_dm() { let s = dm_servers(); return length(s) ? join(' ', s) : 'none'; }
-function wt_parts() { W.tab = wt_tab(); W.rul = wt_rul(); W.rt = wt_rt(); W.dm = wt_dm(); }
+function wt_parts() {
+	W.tab = wt_tab();
+	W.rul = pl_policy_rules() ? 1 : 0;
+	W.rt = pl_policy_routes() ? 1 : 0;
+	W.dm = wt_dm();
+}
 
 function wt_snapshot() {
 	W.pid = st_xray_pid();
 	wt_parts();
 	W.fk = 'no';
-	let d = st_plain_first(mg_path('domains'));
+	let d = getenv('BW_PROBE');
 	// Ответ из пула не доказывает, что жив наш движок (умолчания совпадают с
 	// podkop'овскими): спрашиваем и свою таблицу -- её ставит только byway.
 	if (d !== '' && pl_has_table(PL_TABLE) && st_fake_of(d, st_pool()) !== '') W.fk = 'yes';
 }
 
 function wt_dns_ours() { return index(split(W.dm, ' '), pl_dns_addr()) >= 0; }
+
+// Без каталога добавок у dnsmasq перехват по подсетям работает отдельно.
+// Если каталоги есть, завершаем возврат после загрузки файла в каждом.
+function wt_dns_pending() {
+	let server = 'server=' + pl_dns_addr() + '\n';
+	for (let d in dm_dirs()) {
+		let f = d + '/' + DM_DNS;
+		if (substr(fs.readfile(f) ?? '', 0, length(server)) != server || !pl_dns_loaded(f)) return true;
+	}
+	return false;
+}
 
 // Движка нет при включённой службе -- упал, а не выключен. Запрет -- сразу;
 // перехват DNS снимается на втором промахе подряд (иначе dnsmasq шлёт весь
@@ -160,13 +181,17 @@ function wt_engine_gone() {
 // перехват цел -- без этого список вечно отвечал бы 0.0.0.0. Удачный plumb on
 // снимает запрет. `u guard` не спрашиваем: это возврат, не починка.
 function wt_engine_back() {
-	// Подъём уже идёт (старт службы снимает метку в начале plumb on, запрет --
-	// в конце): второй ждал бы замка и писал ложное «не поднялся».
-	if (wt_plumb_busy()) return;
-	if (u('enabled') != '1') { wt_byway('plumb', 'unblock'); return; }
 	// Одна попытка; про запрет -- только если он стоял (Ф9, п3-66).
 	let blk = fs.stat(PL_BLOCK) != null;
 	if (wt_byway('plumb', 'on').code == 0) {
+		if (wt_dns_pending() || fs.stat(PL_BLOCK)) {
+			// До подъёма единственной меткой мог быть запрет, уже снятый plumb.
+			if (!fs.stat(WT_NOPID)) fs.writefile(WT_NOPID, '1');
+			logt('движок вернулся — восстановление перехвата продолжится при следующей проверке');
+			W.healed = '(pending)';
+			return;
+		}
+		fs.unlink(WT_NOPID);
 		if (blk) logt('движок вернулся -- перехват поднят, запрет «не пускать мимо VPN» снят');
 		else logt('движок вернулся -- перехват поднят');
 		W.healed = '(healed)';
@@ -177,33 +202,53 @@ function wt_engine_back() {
 	}
 }
 
+// При открытой модели метка промахов может быть единственным поводом
+// вернуть перехват. Сохраняем её, пока подъём занят или не удался.
+function wt_recover() {
+	let blocked = fs.stat(PL_BLOCK) != null;
+	let pending = fs.stat(WT_NOPID) != null;
+	if (!blocked && !pending) return false;
+	if (wt_plumb_busy()) return true;
+	if (!blocked && pl_has_table(PL_TABLE) && !wt_dns_pending()) {
+		fs.unlink(WT_NOPID);
+		return false;
+	}
+	wt_engine_back();
+	return true;
+}
+
 // Починка перехвата: его сносят и чужие скрипты (`nft flush ruleset`,
 // firewall4, сосед по таблице 100). Чиним только при живом движке и
 // включённой службе и не после `plumb off`: иначе сторож дрался бы с
 // человеком, снявшим туннель.
 function wt_heal() {
 	W.healed = '';
-	// Движок пропадал (метка промахов) -- при открытой модели engine_gone
-	// снял перехват без запрета. Вернуть его -- возврат, а не починка, и
-	// guard=0 его не отменяет: иначе, если возврат первым увидел сторож, а
-	// не pulse, перехвата не было до рестарта (Ф9, п3-65).
-	let was_gone = fs.stat(WT_NOPID) != null;
-	if (W.pid === '' && u('enabled') == '1' && !wt_down_held() && wt_registered()) {
-		wt_engine_gone();
-		if (W.healed == '(nodns)') wt_parts();
-	} else {
+	if (u('enabled') != '1') {
 		fs.unlink(WT_NOPID);
+		if (W.pid !== '' && fs.stat(PL_BLOCK) && !wt_plumb_busy()) {
+			wt_byway('plumb', 'unblock');
+			wt_parts();
+		}
+		return;
 	}
-	// Снимок -- заново после подъёма: по старому проверка ниже повторяла
-	// plumb on и писала ложное «правил нет» (н1-21).
-	if (W.pid !== '' && fs.stat(PL_BLOCK)) {
-		wt_engine_back();
-		wt_parts();
-	} else if (W.pid !== '' && was_gone && u('enabled') == '1' && !wt_down_held() && !pl_has_table(PL_TABLE)) {
-		wt_engine_back();
-		wt_parts();
+	if (wt_down_held()) {
+		fs.unlink(WT_NOPID);
+		return;
 	}
-	if (W.pid !== '' && u('enabled') == '1' && u('guard') != '0' && !wt_down_held()) {
+	if (W.pid === '') {
+		if (wt_registered()) {
+			wt_engine_gone();
+			if (W.healed == '(nodns)') wt_parts();
+		} else fs.unlink(WT_NOPID);
+		return;
+	}
+	// Возврат после падения работает и с guard=0. Починку в этом же
+	// прогоне не запускаем: будет ещё одна попытка на следующем тике.
+	if (wt_recover()) {
+		if (W.healed !== '') wt_parts();
+		return;
+	}
+	if (u('guard') != '0' && !wt_plumb_busy()) {
 		// Пропавший маршрут чинится тем же plumb on: иначе помеченный пакет
 		// уходит в WAN с настоящим адресом, а проверки зелёные.
 		// Без каталога добавок dnsmasq резолвер byway не уводит вовсе (doctor
@@ -401,6 +446,7 @@ function wt_hosts() {
 // bw_uc watch: раз в 5 минут из cron. Журнал состояния -- только при
 // изменении: при исправной работе во флеш не уходит ни байта.
 function cmd_watch() {
+	wt_list_stages();
 	wt_restore();
 	wt_snapshot();
 	wt_heal();
@@ -447,20 +493,16 @@ function cmd_watch() {
 // бы DNS за полминуты.
 function cmd_pulse() {
 	let m = int(trim(run([ 'date', '+%M' ]).out));
-	if (m % 5 == 0 || u('enabled') != '1' || wt_down_held()) return;
+	if (m % 5 == 0) return;
+	if (u('enabled') != '1' || wt_down_held()) {
+		fs.unlink(WT_NOPID);
+		return;
+	}
 	W.pid = st_xray_pid();
 	W.healed = '';
 	if (W.pid === '') {
 		if (!wt_registered()) return;
 		W.dm = wt_dm();
 		wt_engine_gone();
-	} else if (fs.stat(PL_BLOCK)) {
-		fs.unlink(WT_NOPID);
-		wt_engine_back();
-	} else if (fs.stat(WT_NOPID)) {
-		// Движок пропадал, и при открытой модели engine_gone снял перехват без
-		// запрета: вернуть его -- дело pulse, а не сторожа через пять минут.
-		fs.unlink(WT_NOPID);
-		if (!pl_has_table(PL_TABLE)) wt_engine_back();
-	}
+	} else wt_recover();
 }

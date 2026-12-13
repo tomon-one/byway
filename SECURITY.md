@@ -54,7 +54,8 @@ byway управляет с роутера от root файрволом и DNS �
 - устройство с «Приватным DNS» или DoH идёт мимо byway;
 - при «Если VPN не поднялся» → «Пустить напрямую» без туннеля трафик списка
   идёт напрямую;
-- IPv6 экспериментален и не проверен настоящим трафиком;
+- IPv6 экспериментален. Трафик клиента через SOCKS проверен на стенде,
+  работа через провайдера с IPv6 пока без проверки;
 - уязвимости самого Xray-core, OpenWrt или LuCI — о них сообщают их авторам:
   [XTLS/Xray-core](https://github.com/XTLS/Xray-core/security),
   [OpenWrt](https://openwrt.org/docs/guide-developer/security).
@@ -68,12 +69,10 @@ byway управляет с роутера от root файрволом и DNS �
   --with-key` (до 0.3.0 выгрузка шла с ключом, без него — `--no-key`). Выгрузка и отчёт создаются сразу с правами `600`.
 - **Выпуски byway подписаны.** К каждому выпуску приложены `SHA256SUMS` и
   `SHA256SUMS.sig`, открытый ключ вшит в `byway` и установщик. `byway update`
-  и установщик сверяют архив тега с подписанным списком, а список — с номером
-  выпуска, поэтому зеркало подмены не пропустит. `byway lang en` так же
-  сверяет скачанные словари. Не проверяются: сам
-  `install.sh`, который вы запускаете, установка из архива рядом и ветка
-  `main`. Нет `usign` или подписи — отказ; обход (`byway update --no-verify`,
-  `BYWAY_NO_VERIFY=1`, для языка — `BYWAY_NO_VERIFY=1 byway lang en`) уместен только тогда, когда подлинность не опровергнута.
+  и установщик сверяют файлы выпуска с подписанным списком и проверяют номер
+  версии. Это действует и при установке из распакованного архива.
+  `byway lang en` сверяет скачанный словарь с подписанным списком.
+  Перед запуском отдельно проверьте происхождение самого `install.sh`.
   Если GitHub недоступен, установщик переходит на чужое зеркало gh-proxy и
   предупреждает об этом; запретить — `NO_MIRROR=1`.
 - **Архив Xray-core сверяется с суммой SHA2-256** из того же выпуска XTLS. Это
@@ -141,7 +140,8 @@ These limitations are documented in the README and known:
 - a device with Private DNS or DoH goes around byway;
 - with "If the VPN does not come up" → "Go direct", list traffic goes direct
   while the tunnel is down;
-- IPv6 is experimental and has not been verified with real traffic;
+- IPv6 is experimental. Client traffic through SOCKS was tested on a bench.
+  IPv6 through an ISP remains untested;
 - vulnerabilities in Xray-core, OpenWrt or LuCI themselves — report those to
   their authors: [XTLS/Xray-core](https://github.com/XTLS/Xray-core/security),
   [OpenWrt](https://openwrt.org/docs/guide-developer/security).
@@ -158,13 +158,10 @@ These limitations are documented in the README and known:
 - **byway releases are signed.** Every release carries `SHA256SUMS` and
   `SHA256SUMS.sig`; the public key is built into `byway` and the installer.
   `byway update` and the installer check the tag archive against the signed
-  list, and the list against the release number, so a mirror cannot slip in a
-  substitute. `byway lang en` checks the downloaded dictionaries the same
-  way. Not checked: the `install.sh` you run yourself, installation
-  from an archive next to the script, and the `main` branch. No `usign` or no
-  signature means refusal; the bypass (`byway update --no-verify`,
-  `BYWAY_NO_VERIFY=1`, for the language `BYWAY_NO_VERIFY=1 byway lang en`) is appropriate only when authenticity has not been
-  disproved. If GitHub is unreachable, the installer switches to the
+  list and check the version number. This applies when installing from an
+  unpacked archive. `byway lang en` checks the downloaded dictionary against
+  the signed list. Verify where you obtained `install.sh` before running it.
+  If GitHub is unreachable, the installer switches to the
   third-party gh-proxy mirror and warns about it; to forbid that — `NO_MIRROR=1`.
 - **The Xray-core archive is checked against the SHA2-256 sum** from the same
   XTLS release. That protects against a broken download; through the mirror the

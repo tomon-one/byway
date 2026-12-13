@@ -186,7 +186,23 @@ function cmd_show() {
 	let st = fs.stat(out);
 	if (!st) die('конфиг не собран, собрать: byway gen');
 	sayf('%s — %s байт', out, st.size);
-	print(_f('    доменов в правиле: %s\n', lj_count(getenv('BW_MERGED'))));
+	// Домены правила -- не вся склейка: домены направлений ушли в свои
+	// правила, а в «всё через VPN» правила по списку нет вовсе (аудит 0.4.3).
+	if (u('list_mode') == 'all') {
+		print(_t('    правило по списку не создаётся: режим «всё через VPN»\n'));
+	} else {
+		let skip = {}, all = cursor().get_all('byway') ?? {}, rdir = getenv('BW_ROUTES') ?? '';
+		for (let n in all)
+			if (rdir !== '' && all[n]['.type'] == 'route' && all[n].enabled != '0')
+				for (let l in split(fs.readfile(rdir + '/' + n + '.lst') ?? '', '\n'))
+					skip[trim(l)] = true;
+		let cnt = 0;
+		for (let l in split(fs.readfile(getenv('BW_MERGED')) ?? '', '\n')) {
+			l = trim(l);
+			if (l !== '' && skip[l] == null) cnt++;
+		}
+		print(_f('    доменов в правиле: %s\n', cnt));
+	}
 	print(_f('    подсетей:          %s\n', lj_count(getenv('BW_SUBNETS'))));
 	let f = fs.open(out, 'r'), l, n = 0;
 	while (n < 20 && (l = f.read('line')) != null && l !== '') {

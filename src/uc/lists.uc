@@ -209,6 +209,42 @@ function lj_lines(file) {
 	return r;
 }
 
+// В направлении домены и подсети лежат вместе. Строки формата hosts
+// с пробелом внутри не относятся ни к одному списку.
+function lj_route_parts(file) {
+	let parts = { dom: [], net: [] };
+	for (let l in lj_lines(file)) {
+		if (match(l, /[ \t\n\r\x0b\x0c]/)) { lj_reject(l); continue; }
+		let net = match(l, /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(\/[0-9]+)?$/) != null || lj_v6_ok(l);
+		push(net ? parts.net : parts.dom, l);
+	}
+	return parts;
+}
+
+// Настройки источников общие для Xray и nft. В паре пересекающихся
+// правил vpn сильнее direct, поэтому набор nft включает все источники vpn.
+function lj_devices(loud) {
+	let devices = { vpn: [], direct: [] };
+	let all = cursor().get_all('byway') ?? {}, secs = [];
+	for (let n in all) if (all[n]['.type'] == 'device') push(secs, all[n]);
+	for (let sec in sort(secs, (a, b) => a['.index'] - b['.index'])) {
+		if (sec.enabled == '0') continue;
+		let mode = sec.mode ?? '', ip = sec.ip ?? '';
+		if (!(mode in [ 'vpn', 'direct' ])) {
+			if (loud) warnf('устройство «%s»: режим «%s» не понят (нужно vpn или direct) — пропущено', sec['.name'], mode);
+			continue;
+		}
+		if (!lj_v4_ok(ip, true)) {
+			if (loud) warnf('устройство «%s»: адрес «%s» не годится (нужен IPv4 или CIDR) — пропущено', sec['.name'], ip);
+			continue;
+		}
+		if (loud && mode == 'direct' && u('ipv6') == '1')
+			warnf('устройство «%s»: правило только IPv4 — IPv6-трафик этого адреса пойдёт в туннель общим перехватом', sec['.name']);
+		push(devices[mode], index(ip, '/') < 0 ? ip + '/32' : ip);
+	}
+	return devices;
+}
+
 // Число записей, как count_list: непустые строки без комментариев.
 function lj_count(file) {
 	let f = fs.open(file, 'r');

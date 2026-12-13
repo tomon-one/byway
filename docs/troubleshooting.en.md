@@ -86,6 +86,12 @@ key, lists, IPv6, the router's networks and neighbouring services.
 With faults the command exits with code 1. In the web UI —
 "Maintenance → Check the environment".
 
+Besides outright faults, doctor names what is easily mistaken for a key
+problem: no default route (WAN down — "no connection to the VPN"), a clock
+that ran ahead (certificates "not yet valid"), a second dnsmasq instance
+without byway files (its list domains resolve past the tunnel), a device from
+a network outside `byway.main.interface` (the device rule has no effect).
+
 ### `byway report`
 
 A report for a bug thread as one text: hardware and firmware, the output of
@@ -286,6 +292,33 @@ not matter: all traffic of the listed networks is intercepted.
 
 ---
 
+## A device must go fully through the VPN or past it
+
+Under Network → Devices there is `vpn` mode (everything through the main exit)
+and `direct` (past it). The rule works by source address and sits before lists
+and routes. In "By lists" mode it catches only intercepted traffic: a device
+with its own DNS (DoH, Private DNS) never reaches interception — see above.
+Check: `byway status` shows the number of devices, `byway doctor` reports a
+device from a network outside the intercept, and the build (`byway gen`) names a
+bad address; the access log shows `from <IP>` and `-> proxy` or `-> direct`.
+
+---
+
+## A route into an interface does not work
+
+The route list goes into an already-up tunnel (WireGuard, AmneziaWG, OpenVPN).
+byway does not install or configure it. Check:
+
+1. `ip link show wg0` — the interface exists and is up; `byway doctor` names
+   the route and the interface, `byway status` — the number of routes.
+2. The WireGuard/AWG peer config needs `AllowedIPs = 0.0.0.0/0` (or the subnets
+   the list should reach). "Route Allowed IPs" is not needed: byway binds the
+   socket to the interface, and the tunnel chooses the route.
+3. The interface name on Lists → Routes must match `ip link`; after a rename or
+   removal, fix it and apply.
+
+---
+
 ## Guest network without the tunnel
 
 A network gets the tunnel only with both: the network in byway's interface
@@ -407,9 +440,8 @@ Network → "Disable cache" → F5. A manual `byway update` makes a copy of the 
 version (`/etc/byway/prev.tgz`), waits up to two and a half minutes for the
 tunnel and rolls back by itself on failure; to go back by hand —
 `byway update --rollback`. The release signature (`SHA256SUMS.sig`) is checked
-with `usign`: no `usign` or no signature is a refusal, a signature that does
-not match is a refusal with no bypass suggested; when there is nothing to
-check with, the bypass is `byway update --no-verify`.
+with `usign`. Install the package if it is missing. Installation stops if the
+signature is unavailable or verification fails.
 
 Automatic updates are off by default. When on, they install only releases
 with the same first two version numbers, at the set hour by the router's
@@ -519,16 +551,17 @@ interception is IPv4 only`: list domains are not affected (the router gives
 them no AAAA record), what goes direct is whatever learned the address
 elsewhere. There are two ways out. Turn IPv6 off on the
 WAN: there will be no IPv6 route out, so nothing can leave around the
-tunnel. Or turn on experimental IPv6 interception, which has not been tested
-with real IPv6 traffic (see [What byway does not
+tunnel. Or turn on experimental IPv6 interception. The path through SOCKS
+has been tested on a bench (see [What byway does not
 do](../README.en.md#what-byway-does-not-do)):
 
 ```sh
 byway set ipv6 on
 ```
 
-If IPv6 is on but the kernel has no rule for it, doctor suggests
-`byway plumb on`. If the rule is there but dnsmasq's DNS-rebind protection is on
+With IPv6 enabled, `byway doctor` checks the routing rule and local
+interception route. If either is missing, it suggests `byway plumb on`.
+If dnsmasq's DNS-rebind protection is on
 (it is by default on OpenWrt), dnsmasq drops the placeholder IPv6 addresses:
 domains are not redirected over IPv6, and doctor warns about it. IPv6 subnets
 work. To turn the protection off use "Network → DHCP and DNS → Rebind

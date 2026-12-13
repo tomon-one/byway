@@ -34,16 +34,22 @@ function m_out(...a) {
 	for (let l in pl_lines(run([ 'env', 'BW_WRAP=74', m_self(), ...a ], true).out)) print('    ', l, '\n');
 }
 
+// Что меню изменило в этом заходе: [пакет, опция, прежнее значение]. Нужно,
+// чтобы отказ сборки возвращал прежнее значение, а не оставлял новое в UCI до
+// следующей сборки (аудит 0.4.3).
+let M_UNDO = [];
+
 // Ключи -- в пакет byway_key, остальное -- в byway (Ф9, п1-12).
 function m_uci(...kv) {
-	let pk = {};
+	let pk = {}, undo = [];
 	for (let x in kv) {
-		let p = opt_pkg(split(x, '=')[0]);
+		let name = split(x, '=')[0], p = opt_pkg(name);
 		if (!pk[p]) {
 			if (p == KEY_PKG && !key_ensure()) { warn('на флеше нет места: настройка не записана, прежняя на месте'); return false; }
 			uci_fresh(p);
 		}
 		pk[p] = true;
+		push(undo, [ p, name, u_raw(name) ]);
 		run([ 'uci', 'set', p + '.main.' + x ]);
 	}
 	// Ключ -- первым: при нехватке места способ подключения не меняется без него.
@@ -52,11 +58,34 @@ function m_uci(...kv) {
 		if (pk[p] && !uci_commit(p)) {
 			run([ 'uci', '-q', 'revert', 'byway' ]);
 			_cur = null;
+			M_UNDO = [];
 			warn('на флеше нет места: настройка не записана, прежняя на месте');
 			return false;
 		}
+	M_UNDO = undo;
 	_cur = null;
 	return true;
+}
+
+// Вернуть значения, записанные m_uci: отказ сборки не должен оставлять в
+// настройках то, что не работает.
+function m_undo() {
+	if (!length(M_UNDO)) return;
+	let pk = {};
+	for (let e in M_UNDO) {
+		let p = e[0], n = e[1], v = e[2];
+		pk[p] = true;
+		run([ 'uci', '-q', 'delete', p + '.main.' + n ]);
+		if (type(v) == 'array') {
+			for (let x in v) run([ 'uci', '-q', 'add_list', p + '.main.' + n + '=' + x ]);
+		} else if (v != null && '' + v != '') {
+			run([ 'uci', '-q', 'set', p + '.main.' + n + '=' + v ]);
+		}
+	}
+	for (let p in pk)
+		if (!uci_commit(p)) warnf('не удалось вернуть прежнее значение %s — сборка не приняла новое, а в настройках оно осталось: byway set', p);
+	M_UNDO = [];
+	_cur = null;
 }
 
 // Пересборка и перезапуск после правки: без неё настройка сохранена, но не
@@ -64,6 +93,7 @@ function m_uci(...kv) {
 function m_apply() {
 	print('\n');
 	if (sys([ m_self(), 'gen' ]) == 0) {
+		M_UNDO = [];
 		// restart на выключенной службе ничего не поднимает, а включить её
 		// из меню нельзя (enabled только через uci): сказать об этом.
 		if (u('enabled') != '1') {
@@ -74,7 +104,10 @@ function m_apply() {
 		run([ '/etc/init.d/byway', 'restart' ]);
 		print(_t('\n  \033[1;32mприменено\033[0m — движок стартует до 15 секунд\n'));
 	} else {
-		print(_t('\n  \033[1;31mне применилось\033[0m — работает прежняя настройка\n'));
+		// Новое значение уже в UCI: без возврата оно применилось бы при
+		// следующей сборке, хотя человеку сказали «работает прежняя» (аудит 0.4.3).
+		m_undo();
+		print(_t('\n  \033[1;31mне применилось\033[0m — правка отменена, работает прежняя настройка\n'));
 	}
 }
 
@@ -170,6 +203,14 @@ function m_mode() {
 			}
 			m_pause();
 		} else if (r == '3') {
+			// В режиме «по спискам» эта настройка ничего не меняет: .ru и так
+			// идёт мимо VPN, если не попал в список. Прежде тумблер выглядел
+			// рабочим и перезапускал службу зря (аудит 0.4.3).
+			if (u('list_mode') != 'all') {
+				print(_t('\n  Это работает только в режиме «Всё через VPN»: по спискам .ru и так идёт напрямую.\n'));
+				m_pause();
+				continue;
+			}
 			if (m_uci('ru_direct=' + (u('ru_direct') == '1' ? '0' : '1'))) m_apply();
 			m_pause();
 		} else if (r == '0' || r === '') {
@@ -186,7 +227,10 @@ function m_lists() {
 		// добавления домена проверка «уже есть» судила бы по прежнему.
 		let dl = mg_path('domains');
 		m_head('Списки');
-		printf(_t('  доменов %s, подсетей %s\n\n'), lj_count(dl), lj_count(sl));
+		// Числа -- в тех же границах, что у byway list: домены в работе (со
+		// пресетами и направлениями) и свои, подсети -- свои (аудит 0.4.3).
+		printf(_t('  доменов в работе %s (своих %s), подсетей %s\n\n'),
+		       lj_count(dl), lj_count(getenv('BW_LISTS') + '/domains.lst'), lj_count(sl));
 		m_item(1, 'Показать домены');
 		m_item(2, 'Добавить сайты или подсети');
 		m_item(3, 'Убрать из своих списков');
@@ -230,8 +274,12 @@ function m_svc_done(what) {
 		print(_t('  включить: byway on\n'));
 		return;
 	}
-	for (let i = 0; i < 12 && st_xray_pid() === ''; i++) sys([ 'sleep', '1' ]);
-	if (st_xray_pid() !== '') print('\n  ', what, '\n');
+	// Движок, падающий по кругу, давал живой pid на миг: судим по тому,
+	// который продержался 3 секунды, как `byway on` (аудит 0.4.3).
+	let p = '';
+	for (let i = 0; i < 12 && p === ''; i++) { p = st_xray_pid(); if (p === '') sys([ 'sleep', '1' ]); }
+	if (p !== '') { sys([ 'sleep', '3' ]); if (st_xray_pid() !== p) p = ''; }
+	if (p !== '') print('\n  ', what, '\n');
 	else print(_t('\n  движок не поднялся — смотреть: logread -e byway\n'));
 }
 

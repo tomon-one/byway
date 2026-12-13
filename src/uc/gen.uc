@@ -40,7 +40,15 @@ function g_val_or(name, val, re, def, where) {
 }
 
 function g_port_ok(s) {
-	return match(s, /^[0-9]{1,5}$/) != null && int(s) >= 1 && int(s) <= 65535;
+	// Ведущий ноль nft читает как восьмеричное (01602 -> 898), и перехват
+	// уезжал на другой порт молча (аудит 0.4.3). Порт — без ведущих нулей.
+	return match(s, /^[1-9][0-9]{0,4}$/) != null && int(s) <= 65535;
+}
+
+// Годен ли порт перехвата при этом прокси роутера: 53 у byway занят
+// DNS-входом, совпадение с прокси даёт два сокета на один порт (аудит 0.4.3).
+function g_tp_sane(p, lp) {
+	return g_port_ok(p) && p != '53' && p != lp;
 }
 
 // Вход «напрямую» для сетей вне interface (Ф9, п1-18): общий dnsmasq отдаёт им
@@ -92,7 +100,16 @@ function g_pool_sane(p, quiet) {
 			return false;
 		}
 	}
-	return true;
+	// Пул обязан целиком лежать в непубличном диапазоне: 8.8.8.0/24
+	// заворачивал в движок настоящий трафик LAN к этим адресам (аудит 0.4.3).
+	for (let r in [ [ '10.0.0.0', 8 ], [ '100.64.0.0', 10 ], [ '172.16.0.0', 12 ],
+	                [ '192.168.0.0', 16 ], [ '198.18.0.0', 15 ], [ '198.51.100.0', 24 ],
+	                [ '203.0.113.0', 24 ], [ '240.0.0.0', 4 ] ]) {
+		let q = split(r[0], '.'), rs = (int(q[0]) << 24) | (int(q[1]) << 16), re = rs + (1 << (32 - r[1])) - 1;
+		if (lo >= rs && hi <= re) return true;
+	}
+	if (!quiet) warnf('пул %s вне непубличных диапазонов (10/8, 100.64/10, 172.16/12, 192.168/16, 198.18/15, 240/4) — он завернул бы в движок настоящий трафик к этим адресам', p);
+	return false;
 }
 
 // Пул IPv6: образец пропускал «fc00:::/18» и «::/200», Xray отвергал весь
@@ -139,6 +156,21 @@ function g_pool_size(p) {
 	return n < 1 ? 1 : n;
 }
 
+// Пул IPv6 не может быть меньше poolSize: Xray не стартует, если LRU больше
+// подсети (LRU size is bigger than subnet size), а `-test` такой конфиг
+// принимает. Строго меньше, поэтому на /120 адресов 255, а не 256: при
+// равенстве служба всё равно падала. Узкий /120 при v4 /15 давал 131070 на
+// 256 адресов и мёртвую службу без причины в doctor.
+function g_pool6_size(p, cap) {
+	let l = substr(p, index(p, '/') + 1);
+	l = (l === '' || ltrim(l, '0123456789') !== '') ? 0 : int(l);
+	if (l < 0 || l > 128) return cap;
+	let bits = 128 - l;
+	if (bits >= 31) return cap;
+	let n = (1 << bits) - 1;
+	return n < cap ? n : cap;
+}
+
 // Имя хоста из строки резолвера, пусто для адреса и литерала [IPv6].
 function g_dns_host(s) {
 	let h = pk_after(s, '://');
@@ -183,6 +215,9 @@ function g_xray_hint(t) {
 	if (index(t, 'without TLS') >= 0) {
 		warn('  Xray-core с 26.7.11 не пускает vless и trojan без TLS или reality к публичному адресу');
 		warn('  нужен ключ с security=tls или reality; без шифрования транспорта — только сервер в частной сети');
+	} else if (index(t, 'finalmask') >= 0 || index(t, 'lengths entry') >= 0) {
+		warn('  маска finalmask в ключе (fm=) негодна: ядро проверяет её поля — например, длины сегментов tcp-фрагмента не могут быть нулевыми');
+		warn('  убрать fm= или поправить объект: byway check с ключом покажет ответ ядра');
 	} else if (index(t, '"allowInsecure"') >= 0) {
 		warn('  Xray-core с 26.3.27 не даёт отключать проверку сертификата сервера (allowInsecure)');
 		warn('  нужен отпечаток сертификата в ключе (pcs= или pinSHA256=) либо настоящий сертификат на сервере');
@@ -231,52 +266,100 @@ function g_key(url, tag) {
 	return k;
 }
 
-// Направления со своим выходом: ноды, правила, хосты; домены направлений,
-// получивших правило, в общее правило не идут (в fakedns -- идут).
+// Направления со своим выходом: ключ, готовый интерфейс (AWG/WG/OVPN),
+// «напрямую» или «заблокировать». Домены направлений, получивших правило, в
+// общее правило не идут (в fakedns -- идут).
 function g_routes() {
 	G.route_out = []; G.route_hosts = []; G.route_rules = []; G.route_skip = null;
 	let secs = [], all = cursor().get_all('byway') ?? {};
 	for (let n in all) if (all[n]['.type'] == 'route') push(secs, all[n]);
 	secs = sort(secs, (a, b) => a['.index'] - b['.index']);
 	let urls = ul('node_urls'), skip = {}, nok = 0;
+	// Режим «Один ключ»: список пуст, но направление с меткой указывает на
+	// этот самый ключ. Прежде оно молча пропускалось (аудит 0.4.3).
+	if (!length(urls) && u('node_url') !== '') urls = [ u('node_url') ];
 	OB_QUIET_PARSE = true;
 	for (let sec in secs) {
 		let rn = sec['.name'];
 		if (sec.enabled == '0') continue;
-		let lb = sec.label ?? '';
+		let rtype = sec['type'] ?? 'key';
+		if (!(rtype in [ 'key', 'interface', 'direct', 'block' ])) {
+			warnf('направление «%s»: тип «%s» не понят (нужно key, interface, direct или block) — пропущено', rn, rtype);
+			continue;
+		}
 		let rf = G.routes + '/' + rn + '.lst';
 		let st = fs.stat(rf);
 		if (!st || !st.size) { warnf('направление «%s»: список %s пуст, пропущено', rn, rf); continue; }
-		let url = null;
-		for (let k in urls) {
-			if (k === '') continue;
-			// Мерка метки -- как у разбора и панели (pk_label).
-			if (pk_label(k) == lb) { url = k; break; }
+		let tag = 'route-' + rn, out = null;
+		if (rtype == 'key') {
+			let lb = sec['label'] ?? '';
+			let url = null, dup = false;
+			for (let k in urls) {
+				if (k === '') continue;
+				// Мерка метки -- как у разбора и панели (pk_label).
+				if (pk_label(k) != lb) continue;
+				if (url != null) { dup = true; continue; }
+				url = k;
+			}
+			// Две ноды с одной меткой: трафик молча уходил в первую.
+			if (dup) warnf('направление «%s»: метка «%s» есть у нескольких ключей — взят первый', rn, lb);
+			if (url == null) { warnf('направление «%s»: ключа с меткой «%s» среди добавленных нет', rn, lb); continue; }
+			let k = g_key(url, tag);
+			// Причина -- из OB_FATAL одной строкой (Ф9, п4-4); из накопленного --
+			// только предупреждения: отказ печатался второй раз меткой [x], как
+			// отказ всей сборки (прогон 5).
+			if (!k) {
+				warnf('направление «%s»: ключ не разбирается (%s), пропущено', rn, OB_FATAL ?? '?');
+				ob_emit(filter(OB_OUT, (m) => m.c == 'warn' || m.c == 'warnf'), true);
+				continue;
+			}
+			ob_emit(OB_OUT);
+			push(G.route_out, k.block);
+			push(G.route_hosts, k.N.HOST);
+			out = { outboundTag: tag };
+		} else if (rtype == 'interface') {
+			let ifn = sec['interface'] ?? '';
+			if (ifn === '' || !match(ifn, /^[A-Za-z0-9_.-]{1,15}$/)) {
+				warnf('направление «%s»: имя интерфейса «%s» не годится (нужно имя вида wg0, awg0) — пропущено', rn, ifn);
+				continue;
+			}
+			// Сетевой узел /sys/class/net/<имя> есть, пока интерфейс поднят
+			// (wg0, awg0, tun0): без него freedom с привязкой к устройству
+			// уронил бы соединение молча.
+			if (!fs.stat('/sys/class/net/' + ifn)) {
+				warnf('направление «%s»: интерфейса %s нет — поднимите его и примените настройки (панель «Списки» → «Сохранить и применить»)', rn, ifn);
+				continue;
+			}
+			let op = rtrim(fs.readfile('/sys/class/net/' + ifn + '/operstate') ?? '', '\n');
+			// У WireGuard и tun operstate часто "unknown" -- это норма, а не
+			// «не поднят»; предупреждаем только про явный down.
+			if (op == 'down') warnf('направление «%s»: интерфейс %s не поднят (operstate=down) — трафик через него не пойдёт', rn, ifn);
+			// freedom с привязкой к устройству: трафик уходит в уже поднятый
+			// туннель мимо основного маршрута; сам туннель byway не поднимает.
+			// Для WireGuard/AWG достаточно cryptokey-routing (AllowedIPs);
+			// отдельный маршрут в таблице не нужен — стенд 2026-11-14.
+			// Домен резолвит сам движок (UseIP), иначе его спросит системный
+			// резолвер, а тот на роутере отдаёт подставной адрес fakedns — в
+			// туннель уходил бы 198.18.x. Метка -- как у direct и dns-out:
+			// без неё исходящий движка к подставному адресу метится output-
+			// цепочкой и уводится на lo, то есть обратно в это же направление.
+			let so = { interface: ifn };
+			let oset = {};
+			if (G.xver < 260908) oset.domainStrategy = 'UseIP'; else so.domainStrategy = 'UseIP';
+			let mk = getenv('BW_SELFMARK') ? int(getenv('BW_SELFMARK')) : null;
+			if (mk != null) so.mark = mk;
+			let of = { tag: tag, protocol: 'freedom', streamSettings: { sockopt: so } };
+			if (length(keys(oset))) of.settings = oset;
+			push(G.route_out, of);
+			out = { outboundTag: tag };
+		} else {
+			out = { outboundTag: rtype == 'direct' ? 'direct' : 'block' };
 		}
-		if (url == null) { warnf('направление «%s»: ключа с меткой «%s» среди добавленных нет', rn, lb); continue; }
-		let k = g_key(url, 'route-' + rn);
-		// Причина -- из OB_FATAL одной строкой (Ф9, п4-4); из накопленного --
-		// только предупреждения: отказ печатался второй раз меткой [x], как
-		// отказ всей сборки (прогон 5).
-		if (!k) {
-			warnf('направление «%s»: ключ не разбирается (%s), пропущено', rn, OB_FATAL ?? '?');
-			ob_emit(filter(OB_OUT, (m) => m.c == 'warn' || m.c == 'warnf'), true);
-			continue;
-		}
-		ob_emit(OB_OUT);
-		push(G.route_out, k.block);
-		push(G.route_hosts, k.N.HOST);
-		// Пробел внутри строки -- не запись, а строка формата hosts
-		// («0.0.0.0 example.com»): в отброшенные, не склеивать.
-		let dom = [], net = [];
-		for (let l in lj_lines(rf)) {
-			if (match(l, /[ \t\n\r\x0b\x0c]/)) { lj_reject(l); continue; }
-			if (match(l, /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(\/[0-9]+)?$/)) push(net, l);
-			else { push(dom, l); skip[l] = true; }
-		}
-		let d = lj_items(dom, 'domain:'), s = lj_items(net, '');
-		if (length(d)) push(G.route_rules, { type: 'field', domain: { __bw_list: d }, outboundTag: 'route-' + rn });
-		if (length(s)) push(G.route_rules, { type: 'field', ip: { __bw_list: s }, outboundTag: 'route-' + rn });
+		let parts = lj_route_parts(rf);
+		for (let l in parts.dom) skip[l] = true;
+		let d = lj_items(parts.dom, 'domain:'), s = lj_items(parts.net, '');
+		if (length(d)) push(G.route_rules, { type: 'field', domain: { __bw_list: d }, ...out });
+		if (length(s)) push(G.route_rules, { type: 'field', ip: { __bw_list: s }, ...out });
 		nok++;
 	}
 	OB_QUIET_PARSE = false;
@@ -284,6 +367,17 @@ function g_routes() {
 		G.route_skip = skip;
 		sayf('направлений со своим выходом: %s', nok);
 	}
+}
+
+// Устройства: «целиком в VPN» или «мимо». Правило -- по адресу источника
+// (source), до направлений и списков: выбранный режим перекрывает и списки, и
+// «.ru напрямую». MAC не берём -- на телефонах он рандомизируется.
+function g_devices() {
+	let devices = lj_devices(true);
+	G.dev_vpn = devices.vpn;
+	G.dev_direct = devices.direct;
+	if (length(G.dev_vpn) || length(G.dev_direct))
+		sayf('устройств с особым выходом: %s в VPN, %s мимо', length(G.dev_vpn), length(G.dev_direct));
 }
 
 // Резолверы: пул fakeip, основной и запасной upstream, bootstrap.
@@ -297,7 +391,8 @@ function g_dns() {
 	// Запасной: Xray идёт к следующему серверу, когда предыдущий молчит.
 	// Умолчание -- другой провайдер, отключает none.
 	let u2 = u('dns_upstream2');
-	G.up2 = (u2 == 'none' || u2 == 'off' || u2 == '-') ? '' : g_val_or('dns_upstream2', u2, re, 'https://1.1.1.1/dns-query');
+	let no_backup = u2 in [ 'none', 'off', '-' ];
+	G.up2 = no_backup ? '' : g_val_or('dns_upstream2', u2, re, 'https://1.1.1.1/dns-query');
 	if (G.up2 == G.up) G.up2 = '';
 	// bootstrap: имя DoH-сервера byway умеет спросить только у него же --
 	// круг. Простой резолвер строго для этих имён.
@@ -316,7 +411,7 @@ function g_dns() {
 			warn('резолвер задан именем, а bootstrap не задан — разрешать имя нечем, взяты адреса по умолчанию');
 			warn('  вписать: byway set dns_bootstrap 77.88.8.8');
 			G.up = 'https://8.8.8.8/dns-query';
-			G.up2 = 'https://1.1.1.1/dns-query';
+			if (!no_backup) G.up2 = 'https://1.1.1.1/dns-query';
 		}
 	}
 }
@@ -329,6 +424,12 @@ function g_inbounds() {
 	if (!g_port_ok(G.tp)) G.tp = '1602';
 	G.lp = g_val_or('local_proxy_port', u('local_proxy_port'), /^[0-9]{1,5}$/, '1603');
 	if (!g_port_ok(G.lp)) G.lp = '1603';
+	// Порт 53 занят DNS-входом byway, а совпадение с прокси роутера давало
+	// «address already in use»: gen говорил «собран», движок падал (аудит 0.4.3).
+	if (!g_tp_sane(G.tp, G.lp)) {
+		warnf('порт перехвата %s занят (DNS-вход byway или прокси роутера) — взят 1602', G.tp);
+		G.tp = G.lp == '1602' ? '1604' : '1602';
+	}
 	// Метка на исходящих сокетах движка при «VPN для программ на роутере»
 	// (иначе петля через цепочку output) и у движка от root: по uid его не
 	// узнать, а запрет ходить на свои адреса роутера держится на метке (Ф9,
@@ -379,7 +480,7 @@ function g_dns_route() {
 	let b6 = [ '::/128', '::1/128', 'fc00::/7', 'fe80::/10' ];
 	if (u('ipv6') == '1') {
 		let p6 = g_pool6(G_POOL6_DEF);
-		G.fake6 = { ipPool: p6, poolSize: G.pool_size };
+		G.fake6 = { ipPool: p6, poolSize: g_pool6_size(p6, G.pool_size) };
 		G.qstrat = 'UseIP';
 		G.tp_listen = '::';
 		push(b6, p6);
@@ -397,6 +498,17 @@ function g_dns_route() {
 	if (G.xver >= 261109) G.final = [ { action: 'block', delay: 0, ip: G.privnets } ];
 	else if (G.xver >= 260509) G.final = [ { action: 'block', blockDelay: 0, ip: G.privnets } ];
 	else G.route_strat = 'IPOnDemand';
+	// Направлению в интерфейс нужен тот же finalRules, что у direct: без него
+	// freedom на 26.5.9+ не разрешает домен вовсе и отдаёт его системному
+	// резолверу, а тот на роутере отдаёт подставной адрес fakedns — в туннель
+	// уходил 198.18.x (аудит 0.4.3, В1). Старым ядрам хватает settings.
+	if (G.final != null)
+		for (let o in G.route_out) {
+			let so = o.streamSettings?.sockopt;
+			if (o.protocol != 'freedom' || so?.interface == null) continue;
+			o.settings ??= {};
+			o.settings.finalRules = G.final;
+		}
 	// Запросы встроенного DNS идут через маршрутизацию: своё правило всегда,
 	// меняется цель.
 	let dr = u('dns_route');
@@ -428,6 +540,16 @@ function g_dns_route() {
 	}
 }
 
+// Локальный TCP-резолвер слушает на отдельном порту. В обычном direct
+// freedom блокирует loopback, а tcp+local открывает сокет только для DNS.
+function g_local_dns(up) {
+	let m = match(up, /^tcp:\/\/(127\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}):([0-9]{1,5})$/);
+	if (!m || m[2] == '53' || !g_port_ok(m[2])) return up;
+	for (let octet in split(m[1], '.'))
+		if (int(octet) > 255 || '' + int(octet) != octet) return up;
+	return 'tcp+local://' + m[1] + ':' + m[2];
+}
+
 // Конфиг объектом. Большие списки -- маркерами { __bw_list }: файл пишется в
 // конфиг потоком при выводе, не через память.
 function g_config() {
@@ -435,21 +557,28 @@ function g_config() {
 	let fake = [ { ipPool: G.pool, poolSize: G.pool_size } ];
 	if (G.fake6) push(fake, G.fake6);
 	let servers = [];
+	let local = u('dns_route') != 'tunnel';
+	let up = local ? g_local_dns(G.up) : G.up;
 	if (G.boot) push(servers, G.boot);
-	push(servers, G.up);
-	if (G.up2 !== '') push(servers, G.up2);
+	push(servers, up);
+	if (G.up2 !== '') push(servers, local ? g_local_dns(G.up2) : G.up2);
 	// Имя сервера ключа, накрытое записью списка, движок разрешал через свой
 	// же fakedns -- туннель мёртв, а проверки зелёные (н1-20). Настоящим
 	// резолвером, до fakedns; при dns_route=tunnel их держит dns.hosts.
 	if (!G.dns_hosts) {
 		let hn = filter(G.vpn_hosts, (h) => h !== '' && match(h, /[a-zA-Z]/) && ltrim(h, ALNUM + '.-') === '');
 		if (length(hn))
-			push(servers, { ...(type(G.up) == 'object' ? G.up : { address: G.up }),
+			push(servers, { address: up,
 			                domains: map(hn, (h) => 'full:' + h), skipFallback: true });
 	}
 	// Проба -- и в fakedns: без fakeip клиент ушёл бы мимо перехвата.
+	// Домены направлений (route_skip) в fakedns НЕ попадают: движку нужно
+	// настоящее имя, чтобы уйти в свой интерфейс или напрямую; с подставным
+	// адресом туда уходил 198.18.x (аудит 0.4.3, В1). Клиент такой домен
+	// получает настоящим адресом, перехват его всё равно берёт по правилу
+	// tproxy, а имя восстанавливает sniffing (tls/http/quic).
 	push(servers, { address: 'fakedns', skipFallback: true,
-	                domains: [ { __bw_list: G.merged, pfx: 'domain:' }, 'full:' + G.probe ] });
+	                domains: [ { __bw_list: G.merged, pfx: 'domain:', skip: G.route_skip }, 'full:' + G.probe ] });
 	let dns = {};
 	if (G.dns_hosts) dns.hosts = G.dns_hosts;
 	dns.servers = servers;
@@ -493,13 +622,17 @@ function g_config() {
 	let rules = [ { type: 'field', inboundTag: [ 'dns-in' ], outboundTag: 'dns-out' }, G.dns_rule,
 	              { type: 'field', inboundTag: [ 'tproxy-direct' ], ip: G.privnets, outboundTag: 'block' },
 	              { type: 'field', inboundTag: [ 'tproxy-direct' ], outboundTag: 'direct' } ];
+	// Устройства -- ПЕРЕД направлениями и списками: «целиком в VPN» и «мимо»
+	// перекрывают и список, и «.ru напрямую».
+	if (length(G.dev_vpn)) push(rules, { type: 'field', source: G.dev_vpn, ...R.target });
+	if (length(G.dev_direct)) push(rules, { type: 'field', source: G.dev_direct, outboundTag: 'direct' });
 	// Направления -- ПЕРЕД общими правилами: Xray берёт первое совпавшее.
 	for (let r in G.route_rules) push(rules, r);
 	if (u('list_mode') == 'all') {
 		// «Всё через VPN»: исключение -- сам сервер VPN, иначе его адрес ушёл
 		// бы в ещё не поднятый туннель. Русские зоны мимо (.рф -- пуникодом).
-		if (G.route_strat == 'IPOnDemand')
-			push(rules, { type: 'field', ip: G.privnets, outboundTag: 'block' });
+		// Приватное в блок -- одним правилом ниже: прежняя копия здесь
+		// съедала исключение адреса сервера из частной сети (аудит 0.4.3).
 		if (u('ru_direct') == '1')
 			push(rules, { type: 'field', domain: [ 'domain:ru', 'domain:su', 'domain:xn--p1ai' ], outboundTag: 'direct' });
 		for (let h in G.vpn_hosts) {
@@ -618,10 +751,42 @@ function g_write_tmp(c) {
 	}
 	f.write('}\n');
 	f.close();
+	// Полный /tmp давал нулевой черновик, движок отвечал EOF, а gen говорил
+	// «движок отверг конфиг» — причина была не в конфиге (аудит 0.4.3).
+	let sz = fs.stat(G_TMP)?.size ?? 0;
+	if (sz < 2)
+		dief('черновик конфига %s пуст — нет места в /tmp', G_TMP);
+}
+
+// Мягкий предел памяти и для проверки конфига: `xray -test` на 50 000
+// доменов брал 100–105 МБ, а рядом живой движок (71 МБ) — вместе это OOM на
+// 234 МБ (аудит 0.4.3). Мерка — как у init (xray_memlimit).
+function g_gomem() {
+	let v = u('xray_memlimit') ?? '';
+	if (v != '') {
+		if (v == '0' || v == 'off' || v == 'no') return '';
+		let m = match(v, /^([0-9]+)(B|KiB|MiB|GiB|TiB|MB|Mi|M|GB|Gi|G)?$/);
+		if (m) {
+			if (int(m[1]) == 0) return '';
+			let s = m[2] ?? '';
+			if (s == '' || s == 'MB' || s == 'M' || s == 'Mi') return m[1] + 'MiB';
+			if (s == 'GB' || s == 'G' || s == 'Gi') return m[1] + 'GiB';
+			return m[1] + s;
+		}
+	}
+	let kb = 0;
+	for (let l in split(fs.readfile('/proc/meminfo') ?? '', '\n')) {
+		if (substr(l, 0, 9) == 'MemTotal:') { kb = int(trim(substr(l, 9))); break; }
+	}
+	if (kb <= 0) return '';
+	let mib = int(kb * 40 / 100 / 1024);
+	return (mib < 32 ? 32 : mib) + 'MiB';
 }
 
 function g_test() {
-	let r = run([ G.xray, 'run', '-test', '-c', G_TMP ], true);
+	let lim = g_gomem();
+	let r = run(lim !== '' ? [ 'env', 'GOMEMLIMIT=' + lim, G.xray, 'run', '-test', '-c', G_TMP ]
+	                        : [ G.xray, 'run', '-test', '-c', G_TMP ], true);
 	return { ok: r.code == 0, out: rtrim(r.out, '\n') };
 }
 
@@ -636,7 +801,9 @@ function g_re_ok(a) {
 	f.write(sprintf('%J', { outbounds: [ { tag: 'direct', protocol: 'freedom' } ],
 	        routing: { rules: [ { type: 'field', domain: a, outboundTag: 'direct' } ] } }));
 	f.close();
-	let ok = run([ G.xray, 'run', '-test', '-c', G_RETMP ], true).code == 0;
+	let lim = g_gomem();
+	let ok = run(lim !== '' ? [ 'env', 'GOMEMLIMIT=' + lim, G.xray, 'run', '-test', '-c', G_RETMP ]
+	                        : [ G.xray, 'run', '-test', '-c', G_RETMP ], true).code == 0;
 	fs.unlink(G_RETMP);
 	return ok;
 }
@@ -697,6 +864,7 @@ function cmd_gen() {
 	let D = G.lists + '/domains.lst';
 
 	g_routes();
+	g_devices();
 	if (!fs.stat(D)) dief('нет списка доменов %s', D);
 	if (!fs.stat(G.subnets_file))
 		warnf('нет списка подсетей %s — правило по адресам не будет создано', G.subnets_file);

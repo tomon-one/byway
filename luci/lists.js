@@ -61,7 +61,7 @@ function dropRemoved() {
    двое -- счётчик в таблице и поле в окне правки, -- и просят при каждой
    отрисовке. */
 function routeList(name) {
-	return fs.read(DIR + 'routes/' + name + '.lst').catch(function () { return ''; });
+	return readList(DIR + 'routes/' + name + '.lst');
 }
 
 /* Поле, за которым стоит файл, а не запись UCI. Читаем заранее в load,
@@ -71,7 +71,37 @@ function routeList(name) {
    совпадала, и «Сохранить» стирала весь список (н1-13). */
 function readList(path) {
 	return fs.read(path).catch(function () {
-		return fs.stat(path).then(function () { return null; }, function () { return ''; });
+		return fs.stat(path).then(function (stat) {
+			return stat.type === 'file' && stat.size === 0 ? '' : null;
+		}, function (err) {
+			return err.name === 'NotFoundError' ? '' : null;
+		});
+	});
+}
+
+function writeList(path, previous, value) {
+	var changed = _('Список изменён на роутере после открытия вкладки — правка не записана. Обновите страницу и повторите.');
+	if (previous === null) return Promise.reject(new Error(changed));
+	var text = value || '';
+	if (text.length && text.slice(-1) !== '\n') text += '\n';
+	var target = path.slice(DIR.length, -4).replace(/^routes\//, 'route-');
+	var token = Array.from(crypto.getRandomValues(new Uint32Array(4)), function (n) {
+		return n.toString(16).padStart(8, '0');
+	}).join('');
+	var stage = '/var/run/byway-list-save-' + token;
+	var size = String(new TextEncoder().encode(text).length);
+	return fs.write(stage + '.old', previous, 384).then(function () {
+		return fs.write(stage + '.new', text, 384);
+	}).then(function () {
+		return fs.exec(bwui.BYWAY, [ 'list-write', target, token, size ]);
+	}).then(function (r) {
+		if (r.code === 3) throw new Error(changed);
+		if (r.code !== 0) throw new Error(_('Список не записан.'));
+		return text;
+	}).catch(function (err) {
+		return Promise.all([ '.old', '.new' ].map(function (suffix) {
+			return fs.remove(stage + suffix).catch(function () {});
+		})).then(function () { throw err; });
 	});
 }
 
@@ -86,25 +116,16 @@ function fileField(s, key, title, hint, content, path) {
 	/* Файл сверяется с тем, что читали при открытии вкладки: правку,
 	   сделанную консолью или другой вкладкой за это время, панель затирала
 	   целиком (Ф9, п2-37). Изменился -- не пишем, говорим. */
-	var same = function () {
-		return readList(path).then(function (cur) {
-			if (big || cur === null || cur !== content)
-				throw new Error(_('Список изменён на роутере после открытия вкладки — правка не записана. Обновите страницу и повторите.'));
-		});
-	};
 	o.write = function (section_id, value) {
-		var v = value || '';
-		if (v.length && v.slice(-1) !== '\n') v += '\n';
-		return same().then(function () { return fs.write(path, v); })
-			.then(function () { content = v; });
+		return writeList(path, content, value).then(function (text) { content = text; });
 	};
 	/* Пустое поле LuCI отдаёт не в write, а в remove -- значит «стереть
 	   список целиком» приходило сюда. Заглушка нужна только когда опция
 	   СКРЫТА зависимостью (режим «всё через VPN»): там стирать нечего.
 	   Видимое поле, очищенное человеком, обязано опустеть и на диске. */
 	o.remove = function (section_id) {
-		return this.isActive(section_id) ?
-			same().then(function () { return fs.write(path, ''); }).then(function () { content = ''; }) :
+		return !big && this.isActive(section_id) ?
+			this.write(section_id, '') :
 			Promise.resolve();
 	};
 	o.depends('list_mode', 'lists');
@@ -163,9 +184,7 @@ function applyFiles() {
 
 return view.extend({
 	load: function () {
-		/* Списки направлений здесь НЕ читаем: их просит routeList() при
-		   каждой отрисовке. Снимок, снятый один раз, устаревал в пределах
-		   одной сессии страницы и молча терял правки. */
+		/* Для таблицы нужен счётчик. Окно правки загружает свой снимок. */
 		return Promise.all([ uci.load('byway'), L.resolveDefault(uci.load(KP), null) ]).then(function () {
 			var names = uci.sections('byway', 'route').map(function (r) { return r['.name']; });
 			return Promise.all([
@@ -173,7 +192,7 @@ return view.extend({
 				readList(DIR + 'subnets.lst'),
 				Promise.all(names.map(routeList)).then(function (t) {
 					var c = {};
-					names.forEach(function (n, i) { c[n] = count(t[i]); });
+					names.forEach(function (n, i) { c[n] = t[i] === null ? '—' : count(t[i]); });
 					return c;
 				})
 			]);
@@ -299,7 +318,7 @@ return view.extend({
 
 		fileField(s, '_subnets',
 			_('Подсети (') + (data[1] === null ? '?' : count(data[1])) + ')',
-			_('Диапазоны IP-адресов, по одному на строку, в виде 1.2.3.0/24; одиночный адрес тоже годится. Только IPv4. Нужны для сервисов, которые соединяются по адресам, а не по именам сайтов, — например Telegram. Слишком широкие диапазоны вредны: они уводят в VPN чужой трафик и замедляют его.'),
+			_('Диапазоны IP-адресов, по одному на строку, в виде 1.2.3.0/24; одиночный адрес тоже годится. Обычно IPv4; IPv6-подсети работают при включённом IPv6. Нужны для сервисов, которые соединяются по адресам, а не по именам сайтов, — например Telegram. Слишком широкие диапазоны вредны: они уводят в VPN чужой трафик и замедляют его.'),
 			data[1], DIR + 'subnets.lst');
 
 		/* ── Направления ───────────────────────────────────────────────
@@ -315,6 +334,17 @@ return view.extend({
 				if (h < 0) return null;
 				return bwui.pctd(u.slice(h + 1));
 			}).filter(function (x) { return x; });
+		/* Режим «Один ключ»: список ключей пуст, а направление всё равно
+		   должно на что-то указывать. Прежде окно предлагало «сначала
+		   добавьте ключи», сохранение писало пустую метку, и направление
+		   молча пропускалось (аудит 0.4.3). */
+		if (!routeKeys.length) {
+			var single = uci.get(KP, 'main', 'node_url') || uci.get('byway', 'main', 'node_url');
+			if (single) {
+				var hh = single.indexOf('#');
+				routeKeys = [ hh < 0 ? '' : bwui.pctd(single.slice(hh + 1)) ];
+			}
+		}
 
 		/* GridSection, а не TypedSection: у второй кнопка удаления рисуется
 		   ОТДЕЛЬНОЙ строкой выше имени секции и прижата вправо -- издали она
@@ -324,7 +354,7 @@ return view.extend({
 		   список уводит в окно правки. Так же сделаны правила файрвола и
 		   переадресации в штатной панели. */
 		var rs = m.section(form.GridSection, 'route', _('Направления'),
-			_('Отдельный список, который идёт через другой ключ, а не через основной: например, видео — через один сервер, работа — через другой. Имя направления — латиницей, оно же имя файла со списком.'));
+			_('Отдельный список со своим выходом: через другой ключ, в уже поднятый туннель-интерфейс (WireGuard, AmneziaWG, OpenVPN), напрямую или в отказ. Имя направления — латиницей, оно же имя файла со списком.'));
 		rs.addremove = true;
 		rs.anonymous = false;
 		rs.sortable = false;
@@ -349,11 +379,42 @@ return view.extend({
 			return removeRoute.apply(this, arguments);
 		};
 
+		var tto = rs.option(form.ListValue, 'type', _('Выход'));
+		tto.value('key', _('Ключ'));
+		tto.value('interface', _('Интерфейс'));
+		tto.value('direct', _('Напрямую'));
+		tto.value('block', _('Заблокировать'));
+		tto.default = 'key';
+		tto.rmempty = false;
+		/* У прежних направлений опции type нет: показываем «Ключ», иначе
+		   depends на «Ключ» спрячет поле label у них тоже. */
+		tto.cfgvalue = function (section_id) {
+			return uci.get('byway', section_id, 'type') || 'key';
+		};
+
 		var ro = rs.option(form.ListValue, 'label', _('Ключ'));
+		ro.depends('type', 'key');
+		ro.remove = keepHidden;
 		if (routeKeys.length)
-			routeKeys.forEach(function (k) { ro.value(k, k); });
+			routeKeys.forEach(function (k) { ro.value(k, k || _('текущий ключ')); });
 		else
 			ro.value('', _('сначала добавьте ключи на «Основном»'));
+
+		ro = rs.option(form.Value, 'interface', _('Интерфейс'),
+			_('Имя уже поднятого туннеля, например wg0 или awg0. byway сам туннель не ставит и не настраивает — только направляет в него трафик; поднять интерфейс нужно отдельно.'));
+		ro.depends('type', 'interface');
+		ro.remove = keepHidden;
+		ro.placeholder = 'wg0';
+		/* Имя проверяется той же меркой, что у сборки: прежде строка с
+		   пробелом или «wg0/1» сохранялась, «Применено» печаталось, а
+		   направление пропускалось (аудит 0.4.3). Есть ли такой интерфейс,
+		   знает только роутер — об этом скажет сборка. */
+		ro.validate = function (section_id, value) {
+			if (!value)
+				return true;
+			return /^[A-Za-z0-9_.-]{1,15}$/.test(value) ? true
+				: _('Имя интерфейса — до 15 знаков: буквы, цифры, «.», «_», «-»');
+		};
 
 		ro = rs.option(form.Flag, 'enabled', _('Включено'));
 		ro.default = '1';
@@ -361,13 +422,6 @@ return view.extend({
 
 		/* Сколько записей -- видно прямо в таблице, чтобы не открывать
 		   окно ради одного числа. */
-		/* Файл читается ЗАНОВО при каждой отрисовке, а не берётся из снимка,
-		   сделанного в load(). Со снимком счётчик оставался старым после
-		   правки списка в окне, а повторное открытие окна показывало
-		   вчерашний текст -- и дописанная поверх него строка затирала то,
-		   что было сохранено между заходом на вкладку и этим моментом.
-		   cfgvalue вправе вернуть обещание: form.js делает
-		   Promise.resolve(this.cfgvalue(...)).then(renderWidget). */
 		/* Ячейка таблицы обещание не ждёт: колонка была пустой всегда (Ф9,
 		   п3-36). Число -- из чтения при загрузке вкладки. */
 		ro = rs.option(form.DummyValue, '_rcount', _('Записей'));
@@ -380,16 +434,18 @@ return view.extend({
 		ro.modalonly = true;
 		ro.rows = 12;
 		ro.monospace = true;
-		ro.cfgvalue = function (section_id) { return routeList(section_id); };
+		/* LuCI хранит результат load() в cfgvalue до сохранения этого окна. */
+		ro.load = routeList;
 		ro.write = function (section_id, value) {
-			var v = value || '';
-			if (v.length && v.slice(-1) !== '\n') v += '\n';
-			return fs.write(DIR + 'routes/' + section_id + '.lst', v);
+			var option = this;
+			return writeList(DIR + 'routes/' + section_id + '.lst', this.cfgvalue(section_id), value)
+				.then(function (text) { option.cfgvalue(section_id, text); });
 		};
 		/* Пустое поле LuCI отдаёт в remove: очистить список направления было
 		   нельзя (Ф9, п4-70). Скрытое -- не трогаем. */
 		ro.remove = function (section_id) {
-			return this.isActive(section_id) ? fs.write(DIR + 'routes/' + section_id + '.lst', '') : Promise.resolve();
+			return this.cfgvalue(section_id) !== null && this.isActive(section_id) ?
+				this.write(section_id, '') : Promise.resolve();
 		};
 
 		return m.render();

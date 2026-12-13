@@ -86,6 +86,8 @@ t() {
       "служба перезапущена на новой версии") printf %s "the service restarted on the new version" ;;
       "Обновлено. Если открыта панель — обновить страницу (F5); осталась прежняя — Ctrl+F5.") printf %s "Updated. If the panel is open, reload the page (F5); if it is still the old one, Ctrl+F5." ;;
       "Обновлено.") printf %s "Updated." ;;
+      "Откат: %s → %s. Вернуться обратно: byway update --rollback") printf %s "Rollback: %s → %s. Go back: byway update --rollback" ;;
+      "переустановлено: версия %s та же") printf %s "reinstalled: the same version %s" ;;
       "нет %s -- установка") printf %s "no %s -- installing" ;;
       "не поставился %s: поставить вручную") printf %s "%s did not install: install it by hand" ;;
       "нет утилиты %s -- это не похоже на рабочий OpenWrt") printf %s "no %s tool -- this does not look like a working OpenWrt" ;;
@@ -185,12 +187,20 @@ t() {
       "на флеше нет места: настройка %s не записана") printf %s "no room on the flash: the %s setting was not saved" ;;
       "файлы byway переживут обновление прошивки (/etc/sysupgrade.conf)") printf %s "byway files will survive a firmware upgrade (/etc/sysupgrade.conf)" ;;
       "byway доступен по имени из любой оболочки") printf %s "byway is available by name from any shell" ;;
+      "старая копия /usr/bin/byway заменена ссылкой на установленный byway") printf %s "the old copy /usr/bin/byway is replaced with a link to the installed byway" ;;
+      "/usr/bin/byway — чужой файл: по имени byway зовётся он, установленный — /usr/local/bin/byway") printf %s "/usr/bin/byway is someone else's file: the name byway runs it, the installed one is /usr/local/bin/byway" ;;
       "задачи в cron: проверка состояния, обновлений и списков; учёт использования") printf %s "cron jobs: state, update and list checks; usage accounting" ;;
       "правило firewall для гостевых сетей создано") printf %s "firewall rule for guest networks created" ;;
       "настройки и ключ остались от прежней установки") printf %s "the settings and the key are left from the previous install" ;;
       "служба запущена — проверить: byway") printf %s "the service is running — check: byway" ;;
       "включить: byway on — проверить: byway") printf %s "turn it on: byway on — check: byway" ;;
       "правило firewall для гостевых сетей не записано (место на флеше?)") printf %s "the firewall rule for guest networks was not written (room on the flash?)" ;;
+      "файлы byway лежат в общем каталоге — такую поставку root не ставит: распакуйте архив в свой каталог или ставьте одной строкой") printf %s "byway files sit in a shared directory — root does not install that: unpack the archive into your own directory or use the one-line method" ;;
+      "локальная поставка: подпись выпуска не проверяется (BYWAY_LOCAL/BYWAY_NO_VERIFY)") printf %s "local tree: the release signature is not checked (BYWAY_LOCAL/BYWAY_NO_VERIFY)" ;;
+      "негде проверить подпись: нет места в /tmp") printf %s "nowhere to check the signature: no room in /tmp" ;;
+      "подпись локальной поставки проверить нечем — установка отменена; своё дерево: BYWAY_LOCAL=1, без проверки: BYWAY_NO_VERIFY=1") printf %s "no way to check the local tree signature — install cancelled; your own tree: BYWAY_LOCAL=1, without checking: BYWAY_NO_VERIFY=1" ;;
+      "локальная поставка не совпала с подписанным выпуском — установка отменена, повторить позже") printf %s "the local tree does not match the signed release — install cancelled, try again later" ;;
+      "/usr/bin/byway — чужой симлинк на %s: по имени byway зовётся он, установленный — /usr/local/bin/byway") printf %s "/usr/bin/byway is a symlink to %s: the name runs it, the installed one is /usr/local/bin/byway" ;;
       *) printf %s "$1" ;;
     esac
 }
@@ -203,7 +213,7 @@ FATAL=0   # непоправимое: система не того поколе�
 # а не «последняя»: установщик и файлы, которые он кладёт, обязаны быть одного
 # тега, иначе панель окажется новее программы или наоборот.
 REPO=tomon-one/byway
-VER=0.4.1
+VER=0.4.3
 # Открытый ключ подписи выпусков -- тот же, что BYWAY_PUBKEY в byway.
 BYWAY_PUBKEY="RWQ9r7vQihS1LvQHytsWrPqBkUalRDrj6JBUInbi7KXlUUPHBMzFmvJl"
 # Версия движка, на которой byway проверялся целиком -- на живом роутере, с
@@ -235,31 +245,47 @@ linux-riscv64=296884b8601ee95dba31e6664c6121d80e33697382a1f564f05b028e61601a84"
 # продолжает работать по конфигу прежней версии.
 WAS_INSTALLED=0
 [ -f /usr/local/bin/byway ] && WAS_INSTALLED=1
+# Номер стоящей версии: по нему отличаем обновление от отката и переустановки.
+OLD_NUM=""
+[ "$WAS_INSTALLED" = 1 ] &&
+    OLD_NUM=$(sed -n 's/^BYWAY_NUM="\([^"]*\)"$/\1/p' /usr/local/bin/byway | head -1)
 
 # Копия прежней версии для отката (byway update --rollback). Её делает
 # cmd_update новой версии; обновление с 0.2.4 идёт под СТАРЫМ cmd_update,
 # который целиком копию не делал, -- и первый запуск движка в ujail
-# оставался без отката. Свежая (30 минут) копия -- чужая работа, не
-# трогаем. Список -- как у up_snapshot (uc/update.uc), править парой.
+# оставался без отката. Копию обновляем, когда она не та, что стоит: сверяем
+# номер версии из byway. Свежесть по времени обманывала — две установки
+# подряд оставляли prev.tgz от прошлой версии, и --rollback возвращал то же
+# самое, что уже стоит (аудит 0.4.3, В7). Список -- как у up_snapshot
+# (uc/update.uc), править парой.
 # Копия -- ~200 КБ во флеш ДО проверки места ниже: на почти полном флеше она
 # съедала остаток (Ф9, п3-46). Меньше 3 МБ -- без копии, словами.
 _pf=$(df -k /etc 2>/dev/null | awk 'NR==2 { print $4 }')
 if [ "$WAS_INSTALLED" = 1 ] && [ "${_pf:-0}" -lt 3072 ]; then
     warn "на флеше меньше 3 МБ — копия для отката (byway update --rollback) не сделана"
-elif [ "$WAS_INSTALLED" = 1 ] && [ -z "$(find /etc/byway/prev.tgz -mmin -30 2>/dev/null)" ]; then
-    _us=""
-    for _uf in /usr/local/bin/byway /etc/init.d/byway /usr/local/bin/byway-uninstall \
-               /www/luci-static/resources/view/byway /www/luci-static/resources/byway \
-               /usr/share/luci/menu.d/luci-app-byway.json \
-               /usr/share/rpcd/acl.d/luci-app-byway.json /etc/byway/lang; do
-        [ -e "$_uf" ] && _us="$_us ${_uf#/}"
-    done
-    # shellcheck disable=SC2086
-    if tar czf /etc/byway/prev.tgz.new -C / $_us 2>/dev/null && [ -s /etc/byway/prev.tgz.new ] &&
-       mv /etc/byway/prev.tgz.new /etc/byway/prev.tgz; then
-        chmod 600 /etc/byway/prev.tgz
-    else
-        rm -f /etc/byway/prev.tgz.new 2>/dev/null || true
+elif [ "$WAS_INSTALLED" = 1 ]; then
+    _cur=""
+    [ -f /usr/local/bin/byway ] &&
+        _cur=$(sed -n 's/^BYWAY_NUM="\([^"]*\)"$/\1/p' /usr/local/bin/byway | head -1)
+    _prev=""
+    [ -f /etc/byway/prev.tgz.ver ] && _prev=$(cat /etc/byway/prev.tgz.ver 2>/dev/null)
+    if [ ! -s /etc/byway/prev.tgz ] || [ "$_prev" != "$_cur" ]; then
+        _us=""
+        for _uf in /usr/local/bin/byway /etc/init.d/byway /usr/local/bin/byway-uninstall \
+                   /www/luci-static/resources/view/byway /www/luci-static/resources/byway \
+                   /usr/share/luci/menu.d/luci-app-byway.json \
+                   /usr/share/rpcd/acl.d/luci-app-byway.json /etc/byway/lang; do
+            [ -e "$_uf" ] && _us="$_us ${_uf#/}"
+        done
+        # shellcheck disable=SC2086
+        if tar czf /etc/byway/prev.tgz.new -C / $_us 2>/dev/null && [ -s /etc/byway/prev.tgz.new ] &&
+           mv /etc/byway/prev.tgz.new /etc/byway/prev.tgz; then
+            chmod 600 /etc/byway/prev.tgz
+            printf '%s\n' "$_cur" > /etc/byway/prev.tgz.ver
+            chmod 600 /etc/byway/prev.tgz.ver 2>/dev/null || true
+        else
+            rm -f /etc/byway/prev.tgz.new 2>/dev/null || true
+        fi
     fi
 fi
 # Копия одного скрипта прежних версий: откатом теперь служит prev.tgz. Свежую
@@ -554,7 +580,7 @@ PKG_UPDATED=0
 # ниже это ловят и отказывают правильно. Но отказ без причины бесполезен:
 # оборванная загрузка лечится повтором, отсутствие пакета -- нет, а выглядят
 # они одинаково.
-PKGLOG=/tmp/byway-pkg.log
+PKGLOG=$(mktemp /tmp/byway-pkg.XXXXXX 2>/dev/null) || PKGLOG=/dev/null
 
 add_pkg() {
     case "$PKG" in
@@ -739,6 +765,7 @@ verify_src() {   # 1 -- корень распакованного архива, 
     return 0
 }
 
+_src_local=0
 if ! have_src; then
     if [ "$_got" -gt 0 ]; then
         warnf "файлы byway рядом со скриптом неполные, не хватает:%s" "$_miss"
@@ -749,6 +776,37 @@ if ! have_src; then
     fetch_src ||
         dief "не удалось загрузить файлы byway — скачать архив с github.com/%s и запустить install.sh из него" "$REPO"
     sayf "файлы byway загружены в %s" "$SRC"
+else
+    _src_local=1
+fi
+
+# Локальная поставка ставится от root, поэтому проверяется, а не принимается на
+# веру: каталог `./tmp` (1777) и файлы, которые может писать кто угодно, — это
+# подмена установщика локальным пользователем (аудит 0.4.3, К2). Содержимое
+# сверяется с подписанным SHA256SUMS выпуска. Своё дерево (разработка, стенд) —
+# явно BYWAY_LOCAL=1, без проверки — BYWAY_NO_VERIFY=1.
+src_safe() {
+    for _f in "$SRC" "$SRC/byway" "$SRC/etc-init.d-byway" "$SRC/etc-config-byway"; do
+        [ -e "$_f" ] || continue
+        [ -L "$_f" ] && return 1
+        [ -n "$(find "$_f" -maxdepth 0 -perm -022 2>/dev/null)" ] && return 1
+    done
+    return 0
+}
+if [ "$_src_local" = 1 ]; then
+    src_safe || die "файлы byway лежат в общем каталоге — такую поставку root не ставит: распакуйте архив в свой каталог или ставьте одной строкой"
+    if [ "${BYWAY_LOCAL:-0}" = 1 ] || [ "${BYWAY_NO_VERIFY:-0}" = 1 ]; then
+        warn "локальная поставка: подпись выпуска не проверяется (BYWAY_LOCAL/BYWAY_NO_VERIFY)"
+    else
+        _sd=$(mktemp -d /tmp/byway-verify.XXXXXX) || die "негде проверить подпись: нет места в /tmp"
+        _vr=0; verify_src "$SRC" "$_sd" || _vr=$?
+        rm -rf "$_sd"
+        case "$_vr" in
+          0) ;;
+          1) die "подпись локальной поставки проверить нечем — установка отменена; своё дерево: BYWAY_LOCAL=1, без проверки: BYWAY_NO_VERIFY=1" ;;
+          *) die "локальная поставка не совпала с подписанным выпуском — установка отменена, повторить позже" ;;
+        esac
+    fi
 fi
 
 for c in uci nft ip; do
@@ -1180,17 +1238,19 @@ put() {  # $1 откуда, $2 куда, $3 права
     dief "не удалось записать %s — проверить место на флеше и права" "$2"
 }
 put "$SRC/byway" /usr/local/bin/byway 755
+# Сумма выложенного файла -- сразу после программы, до остальных put: обрыв
+# на следующем шаге раньше оставлял сумму ПРЕЖНЕЙ версии, и автообновление
+# считало новую программу «правленной руками» навсегда (аудит 0.4.3).
+# По сумме автообновление отличает свою версию от правленой: перетереть
+# чужую правку молча -- худшее для программы, обновляющейся сама.
+mkdir -p /etc/byway
+md5sum /usr/local/bin/byway 2>/dev/null | cut -d' ' -f1 > /etc/byway/.binmd5 || true
 put "$SRC/etc-init.d-byway" /etc/init.d/byway 755
 # ⚠️ Удаление кладём РЯДОМ. Прежде оно не попадало на роутер вовсе: README
 # давал три команды `sh uninstall.sh`, а файла с таким именем после установки
 # одной строкой не существовало -- поставка живёт во временном каталоге и
 # исчезает при первой перезагрузке. Найдено третьим аудитом 2026-09-07.
 [ -f "$SRC/uninstall.sh" ] && put "$SRC/uninstall.sh" /usr/local/bin/byway-uninstall 755
-# Сумма выложенного файла. По ней автообновление отличает свою версию от
-# правленой руками и во второй случай не лезет: перетереть чужую правку
-# молча -- худшее, что может сделать программа, обновляющаяся сама.
-mkdir -p /etc/byway
-md5sum /usr/local/bin/byway 2>/dev/null | cut -d' ' -f1 > /etc/byway/.binmd5 || true
 
 # ⚠️ Регистрация в АВТОЗАПУСКЕ. Прежде её не делал никто: install.sh только
 # клал файл службы, панель поднимала службу «сейчас» и rc.d-ссылку не
@@ -1208,7 +1268,16 @@ md5sum /usr/local/bin/byway 2>/dev/null | cut -d' ' -f1 > /etc/byway/.binmd5 || 
 /etc/init.d/byway disable >/dev/null 2>&1 || true
 /etc/init.d/byway enable >/dev/null 2>&1 || true
 if [ -f /etc/sysupgrade.conf ] && grep -qxF /etc/rc.d/S90byway /etc/sysupgrade.conf; then
-    grep -vxF /etc/rc.d/S90byway /etc/sysupgrade.conf > /tmp/su.$$ && mv /tmp/su.$$ /etc/sysupgrade.conf
+    # Предсказуемое имя в общем /tmp: симлинка на /etc/shadow обнуляла бы его
+    # (аудит 0.4.3). mktemp создаёт файл сам, чужое имя не занять.
+    _tf=$(mktemp /tmp/byway-su.XXXXXX) || _tf=
+    if [ -n "$_tf" ]; then
+        if grep -vxF /etc/rc.d/S90byway /etc/sysupgrade.conf > "$_tf"; then
+            mv "$_tf" /etc/sysupgrade.conf
+        else
+            rm -f "$_tf"
+        fi
+    fi
 fi
 if /etc/init.d/byway enabled 2>/dev/null; then
     say "программа и служба установлены, автозапуск включён"
@@ -1341,9 +1410,18 @@ if [ "$PANEL" = 0 ] && [ -d /www/luci-static/resources/view/byway ]; then
     # shellcheck disable=SC2086
     rm -rf $_PANEL_FILES 2>/dev/null || true
     for P in $_PANEL_FILES; do
-        grep -vxF "$P" /etc/sysupgrade.conf > /tmp/su.$$ 2>/dev/null && mv /tmp/su.$$ /etc/sysupgrade.conf
+        _tf=$(mktemp /tmp/byway-su.XXXXXX) || _tf=
+        if [ -n "$_tf" ]; then
+            if grep -vxF "$P" /etc/sysupgrade.conf > "$_tf" 2>/dev/null; then
+                mv "$_tf" /etc/sysupgrade.conf
+            else
+                rm -f "$_tf"
+            fi
+        fi
     done
-    for c in /tmp/luci-indexcache*; do [ -e "$c" ] && : > "$c"; done
+    for c in /tmp/luci-indexcache*; do
+        [ -f "$c" ] && [ ! -L "$c" ] && : > "$c"
+    done
     # reload, а не restart: права перечитываются, а сессии LuCI живы --
     # обновление из панели не теряет свою вкладку посреди задачи (Ф9, п3-31).
     /etc/init.d/rpcd reload >/dev/null 2>&1 || true
@@ -1352,12 +1430,12 @@ fi
 
 if [ "$PANEL" = 1 ]; then
     mkdir -p /www/luci-static/resources/view/byway /www/luci-static/resources/byway
-    # Общие модули панели: словарь и внешний вид. Их подключают все вкладки
+    # Модули панели: словарь, внешний вид и подписки. Их подключают вкладки
     # через 'require byway.<имя>', и путь тут не про вкус, а про то, где LuCI
     # ищет модули.
     # put, а не «cp && chmod»: отказ cp в такой цепочке set -e прощал, и
     # панель вставала не целиком под словом «поставлена» (Ф9, п4-58).
-    for _m in lang ui; do
+    for _m in lang ui subscription; do
         [ ! -f "$SRC/luci/$_m.js" ] || put "$SRC/luci/$_m.js" "/www/luci-static/resources/byway/$_m.js" 644
     done
     # Номер версии в панель: по нему она узнаёт, что браузер показывает её
@@ -1368,10 +1446,11 @@ if [ "$PANEL" = 1 ]; then
     # Строки перевода -- ровно те, что начинаются с двух табов и кавычки.
     if [ "$LANG_EN" != 1 ] && [ -f /www/luci-static/resources/byway/lang.js ]; then
         _tb=$(printf '\t')
-        if sed "/^$_tb$_tb\"/d" /www/luci-static/resources/byway/lang.js > /tmp/byway-lang.js.$$; then
-            put /tmp/byway-lang.js.$$ /www/luci-static/resources/byway/lang.js 644
+        _lj=$(mktemp /tmp/byway-lang.XXXXXX) || _lj=
+        if [ -n "$_lj" ] && sed "/^$_tb$_tb\"/d" /www/luci-static/resources/byway/lang.js > "$_lj"; then
+            put "$_lj" /www/luci-static/resources/byway/lang.js 644
         fi
-        rm -f /tmp/byway-lang.js.$$ 2>/dev/null || true
+        rm -f "$_lj" 2>/dev/null || true
     fi
     for v in overview settings lists maint advanced; do
         [ ! -f "$SRC/luci/$v.js" ] || put "$SRC/luci/$v.js" "/www/luci-static/resources/view/byway/$v.js" 644
@@ -1384,7 +1463,10 @@ if [ "$PANEL" = 1 ]; then
     [ ! -f "$SRC/luci/menu.json" ] || put "$SRC/luci/menu.json" /usr/share/luci/menu.d/luci-app-byway.json 644
     [ ! -f "$SRC/luci/acl.json" ] || put "$SRC/luci/acl.json" /usr/share/rpcd/acl.d/luci-app-byway.json 644
     # Кэш меню LuCI надо сбросить, иначе раздел не появится до перезагрузки.
-    for c in /tmp/luci-indexcache*; do [ -e "$c" ] && : > "$c"; done
+    # Только обычный файл: симлинку на чужой root-файл `: >` обнулила бы.
+    for c in /tmp/luci-indexcache*; do
+        [ -f "$c" ] && [ ! -L "$c" ] && : > "$c"
+    done
     # Файлы панели браузер берёт по адресу с ?v=, а в нём LuCI держит время
     # изменения базы пакетов (pkgs_update_time). Панель ставится мимо apk и
     # opkg: без touch адрес прежний, и браузер показал бы старую из кэша.
@@ -1428,9 +1510,26 @@ say "файлы byway переживут обновление прошивки (
 # прогоне после того, как удаление стали класть на роутер.
 [ -e /usr/bin/byway-uninstall ] || [ ! -x /usr/local/bin/byway-uninstall ] ||
     ln -s /usr/local/bin/byway-uninstall /usr/bin/byway-uninstall 2>/dev/null || true
-if [ ! -e /usr/bin/byway ]; then
+if [ -L /usr/bin/byway ]; then
+    # Симлинк: свой (на /usr/local/bin/byway) не трогаем, даже висячий —
+    # после установки цель появится. Чужой не перебиваем, но и не молчим:
+    # прежде висячий чужой симлинк глушил установку ссылки без единого
+    # слова, и `byway` по имени не работал (аудит 0.4.3).
+    _lt=$(readlink /usr/bin/byway 2>/dev/null)
+    [ "$_lt" = "/usr/local/bin/byway" ] ||
+        warnf "/usr/bin/byway — чужой симлинк на %s: по имени byway зовётся он, установленный — /usr/local/bin/byway" "$_lt"
+elif [ ! -e /usr/bin/byway ]; then
     ln -s /usr/local/bin/byway /usr/bin/byway 2>/dev/null &&
         say "byway доступен по имени из любой оболочки"
+elif [ -f /usr/bin/byway ]; then
+    # Обычный файл вместо ссылки (копия руками): по имени звалась старая
+    # версия, хотя установлена новая. Свою копию -- ссылкой, чужое не трогаем.
+    if head -n 5 /usr/bin/byway 2>/dev/null | grep -q '^# byway'; then
+        ln -s /usr/local/bin/byway /usr/bin/byway.new 2>/dev/null && mv -f /usr/bin/byway.new /usr/bin/byway &&
+            say "старая копия /usr/bin/byway заменена ссылкой на установленный byway"
+    else
+        warn "/usr/bin/byway — чужой файл: по имени byway зовётся он, установленный — /usr/local/bin/byway"
+    fi
 fi
 
 # Сбор состояния: пишет только при изменении, поэтому во флеш почти ничего
@@ -1530,6 +1629,14 @@ _cfgd=$(uci -q get byway_key.main.node_url 2>/dev/null || true)$(uci -q get bywa
 if [ "$(uci -q get byway.main.enabled 2>/dev/null || true)" != 1 ]; then
     /etc/init.d/byway start >/dev/null 2>&1 || true
 fi
+# Направление версии: «Обновлено» печаталось и при откате архивом, и при
+# переустановке той же версии (аудит 0.4.3). Точку отката делает блок выше.
+_VREL=0
+[ -n "$OLD_NUM" ] &&
+    _VREL=$(awk -v a="$OLD_NUM" -v b="$VER" 'BEGIN {
+        n=split(a,x,"."); m=split(b,y,".");
+        for (i=1; i<=3; i++) { if ((x[i]+0) < (y[i]+0)) { print 1; exit } if ((x[i]+0) > (y[i]+0)) { print -1; exit } }
+        print 0 }')
 if [ "$WAS_INSTALLED" = 1 ] && [ -n "$_cfgd" ]; then
     # Конфиг движка собран ПРЕЖНЕЙ версией программы. Один перезапуск поднял
     # бы движок на нём же: новая программа на диске, работает старая сборка,
@@ -1579,7 +1686,11 @@ if [ "$WAS_INSTALLED" = 1 ] && [ -n "$_cfgd" ]; then
             warn "  движок от root вместо пользователя byway: byway set xray_root on"
         fi
     fi
-    if [ "$PANEL" = 1 ]; then
+    if [ "$_VREL" = -1 ]; then
+        sayf "Откат: %s → %s. Вернуться обратно: byway update --rollback" "$OLD_NUM" "$VER"
+    elif [ "$_VREL" = 0 ]; then
+        sayf "переустановлено: версия %s та же" "$VER"
+    elif [ "$PANEL" = 1 ]; then
         say "Обновлено. Если открыта панель — обновить страницу (F5); осталась прежняя — Ctrl+F5."
     else
         say "Обновлено."

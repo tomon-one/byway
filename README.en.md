@@ -20,15 +20,15 @@ your VPN, the rest goes direct. The engine is
 
 > ### ⚠️ Read this before installing
 >
-> **Version 0.4.1.** byway runs every day on one
+> **Version 0.4.3.** What changed — [release notes](https://github.com/tomon-one/byway/releases). byway runs every day on one
 > router: about 700 domains, 300 subnets, and a family that notices breakage
 > immediately. But still just **one** — the author had no other hardware.
 >
 > | | |
 > |---|---|
 > | fully verified | Cudy WR3000S v1 (MT7981, aarch64), OpenWrt 25.12.5 and 25.12.6 |
-> | verified on a test bench | install and removal on 22.03–25.12, with opkg and with apk; install on aarch64 and mipsel |
-> | never verified at all | IPv6 (written, but has never seen live traffic), behaviour under load, everyday use on any CPU other than MT7981 |
+> | verified on a test bench | install and removal on 22.03–25.12, with opkg and with apk; install on aarch64 and mipsel; client IPv6 traffic through SOCKS |
+> | never verified at all | IPv6 through an ISP, behaviour under load, everyday use on any CPU other than MT7981 |
 >
 > **The code was written by an AI** — Claude, to a human's tasks and with a
 > human's corrections. That is said up front rather than in a footnote:
@@ -137,25 +137,27 @@ Worth knowing before installing, not after.
   (Network → IPv6) or with `byway set ipv6 on`. Both families are intercepted: their own nft sets,
   their own fake pool (`fc00::/18`), their own routing rule.
 
-  > **IPv6 has never been verified with real traffic.** The rules are accepted
-  > by the Linux kernel in OpenWrt 25.12.5 and 22.03.7 and were read line by
-  > line — that is all. The ISP byway was written on does not provide IPv6.
-  > Rules written blind are **worse than no rules** in an interception path —
-  > they quietly send part of the traffic the wrong way, and it can take weeks
-  > to notice. If you have IPv6 and are willing to test on your own router,
-  > [say so](https://github.com/tomon-one/byway/issues) — a report is needed
-  > exactly here.
+  > Client IPv6 traffic through SOCKS was tested on OpenWrt 25.12.5,
+  > including recovery after a routing rule or route was lost. IPv6 through an
+  > ISP remains untested. If you try it on your router, please
+  > [report the result](https://github.com/tomon-one/byway/issues).
 
 - **No `tuic` or first-version `hysteria` keys** — they are not in Xray-core
   itself.
 - **One engine — Xray-core, and no second one is planned.** byway itself
-  really does not depend on the engine, but sing-box supports neither the
-  `xhttp` nor the `kcp` transport, keeps no access log for byway to count usage
-  from, and splits its configs into two incompatible dialects. In return it
-  offers QUIC-based protocols, which are the first thing throttled in some regions of Russia.
-  The trade does not pay off; decided 2026-09-07. In detail, with numbers and
-  with what would change the decision:
+  really does not depend on the engine, but upstream sing-box supports neither
+  the `xhttp` nor the `kcp` transport (the `sing-box-extended` fork does, but
+  that is a third-party build, not a package from the feeds), keeps no access
+  log for byway to count usage from, and splits its configs into incompatible
+  dialects. In return it offers QUIC-based protocols, which are the first thing
+  throttled in some regions of Russia. The trade does not pay off; decided
+  2026-09-07, re-checked 2026-11-14. In detail, with numbers and with what
+  would change the decision:
   [why Xray-core only](docs/why-not-sing-box.en.md).
+- **byway does not install other tunnels.** A route can send a list into an
+  already-up interface (WireGuard, AmneziaWG, OpenVPN), but the tunnel itself is
+  installed and configured separately — byway only routes traffic into it. See
+  [exit into an interface](docs/interface.en.md).
 - **A device with its own DNS goes around byway.** The route is chosen by DNS.
   A device with Private DNS or DoH (encrypted address lookups straight from
   the browser, past the router) asks someone other than the router and gets the
@@ -199,7 +201,7 @@ Worth knowing before installing, not after.
 **Way 1 — one line:**
 
 ```sh
-sh -c "$(wget -O - https://raw.githubusercontent.com/tomon-one/byway/v0.4.1/install.sh)"
+sh -c "$(wget -O - https://raw.githubusercontent.com/tomon-one/byway/v0.4.3/install.sh)"
 ```
 
 **Way 2 — through a mirror,** if `raw.githubusercontent.com` is unreachable.
@@ -211,23 +213,23 @@ first.
 
 ```sh
 wget -T 10 -O /tmp/byway-install.sh \
-  "https://v4.gh-proxy.org/raw.githubusercontent.com/tomon-one/byway/v0.4.1/install.sh" \
+  "https://v4.gh-proxy.org/raw.githubusercontent.com/tomon-one/byway/v0.4.3/install.sh" \
   && sh /tmp/byway-install.sh
 ```
 
 The installer also switches to this mirror by itself when GitHub cannot be
 reached either directly or at addresses obtained over DoH — and warns you when
 it does. To forbid it, put `NO_MIRROR=1` in front of the command
-(`NO_MIRROR=1 sh install.sh`). With GitHub unreachable, a one-line install then
-stops, while an install from the archive carries on but takes the engine from
-the OpenWrt packages.
+(`NO_MIRROR=1 sh install.sh`). If GitHub is unreachable, installation stops.
+Even with an unpacked archive, the installer needs the release's
+`SHA256SUMS` manifest and signature.
 
 **Way 3 — as an archive,** if you want to read it first:
 
 ```sh
 cd /tmp
-wget -O byway.tar.gz https://github.com/tomon-one/byway/archive/refs/tags/v0.4.1.tar.gz
-tar xzf byway.tar.gz && cd byway-0.4.1
+wget -O byway.tar.gz https://github.com/tomon-one/byway/archive/refs/tags/v0.4.3.tar.gz
+tar xzf byway.tar.gz && cd byway-0.4.3
 sh install.sh
 ```
 
@@ -245,13 +247,9 @@ not touch the network otherwise:
   it: a download cut short during the one-line install gives a syntax error,
   not half a script executed.
 
-**The first two ways download twice.** The one-liner puts only `install.sh` on
-the router; it downloads the rest of byway's files with a second request — the
-same version (tag) that is written into it. If that tag does not exist, it
-stops rather than pretending it installed a tagged version: the unsigned
-`main` branch is installed only with `BYWAY_ALLOW_MAIN=1` at the start of the
-command.
-The third way fetches byway once, entirely in front of you.
+The first two ways download `install.sh` and then the archive for the
+version specified in it. Installation from an unpacked archive downloads only
+the release manifest and signature. Installing by tag requires an existing tag.
 
 **The installer asks up to four questions.** Mandatory pieces are installed
 without asking.
@@ -298,11 +296,11 @@ their lines in `/etc/sysupgrade.conf` and `byway-uninstall` itself stay.
 
 **1. The key.** Web UI: *Services → Byway → Overview*, the "Enable" checkbox
 and the "Key" field — the whole link from your VPN: `vless://`, `vmess://`,
-`trojan://`, `ss://`, `socks://`, `hysteria2://` (`hy2://`) or `wireguard://`
+`trojan://`, `ss://`, `socks://`, `http://`, `hysteria2://` (`hy2://`) or `wireguard://`
 (`wg://`). Or in the console:
 
 ```sh
-byway key 'vless://…'   # or vmess://, trojan://, ss://, socks://, hy2://, wg://
+byway key 'vless://…'   # or vmess://, trojan://, ss://, socks://, http://, hy2://, wg://
 byway on
 ```
 
@@ -353,7 +351,13 @@ cure for every fault.
   "Everything through the VPN" — all traffic, with a separate checkbox that
   keeps `.ru`, `.su` and `.рф` domains direct.
 - **Several exits.** A separate list can be sent to a separate VPN: "these
-  domains go there, everything else to the main one".
+  domains go there, everything else to the main one". The exit can be another
+  key, an already-up tunnel interface (WireGuard, AmneziaWG, OpenVPN),
+  "direct" or "block".
+- **Per-device modes.** A device can send outbound IPv4 TCP and UDP traffic
+  through the VPN even in "By lists" mode. An HTTP proxy carries TCP only.
+  Direct mode sends intercepted
+  traffic straight out. Both modes override the lists and the direct `.ru` rule.
 - **Ready-made lists** are chosen in the web UI and refreshed with a button or
   on a schedule — the interval is written as `12h`, `2h37m`, `1d` or as a
   number of minutes, no more often than every 30 minutes; by default only by
@@ -383,21 +387,22 @@ cure for every fault.
 
 ### Connection
 
-- **Keys:** `vless`, `vmess`, `trojan`, `shadowsocks`, `socks`, `hysteria2`
+- **Keys:** `vless`, `vmess`, `trojan`, `shadowsocks`, `socks`, `http`
+  (`http://`, an HTTP proxy), `hysteria2`
   (`hy2://`), `wireguard` (`wireguard://` and `wg://`). **Transports:**
   `tcp/raw`, `ws` (WebSocket), `grpc`, `httpupgrade`, [`xhttp`](https://xtls.github.io/en/config/transports/xhttp.html), [`kcp`](https://xtls.github.io/en/config/transports/mkcp.html) (Xray-core
   since 26.1.31 dropped the `header` and `seed` parameters from `kcp`: on such
   an engine byway does not write them to the config and warns that a server
   with mKCP masking will not answer — the replacement is finalmask; on an older
-  engine the fields are written as in the link), `hysteria` (with `salamander` obfuscation). **Security:** `tls`
+  engine the fields are written as in the link), `hysteria` (with `salamander` obfuscation). `finalmask` masking is also accepted through the `fm=` parameter (a JSON object). **Security:** `tls`
   (including certificate checks by fingerprint — `pcs=`, for hysteria2
   `pinSHA256=` — or by name — `vcn=`), [`reality`](https://github.com/XTLS/REALITY); VLESS encryption
-  `mlkem768x25519plus`. Each kind needs its own Xray-core version: hysteria2
-  and certificate checks by fingerprint or name — 26.3.27 or newer, salamander
-  — 26.7.11, VLESS encryption — 25.8.29. On an older version byway refuses
-  right away and names the version it needs. xhttp needs 1.8.24 or newer: the
-  OpenWrt 22.03 packages carry 1.8.3, and on it byway refuses and suggests
-  updating the engine or taking a ws key.
+  `mlkem768x25519plus`. Each kind needs its own Xray-core version: hysteria2,
+  `finalmask` and certificate checks by fingerprint or name — 26.3.27 or newer,
+  salamander — 26.7.11, VLESS encryption — 25.8.29. On an older version byway
+  refuses right away and names the version it needs. xhttp needs 1.8.24 or
+  newer: the OpenWrt 22.03 packages carry 1.8.3, and on it byway refuses and
+  suggests updating the engine or taking a ws key.
 - **Several keys at once:** pick one by hand or let Xray-core do it — it
   measures latency and routes through the fastest live one. A key byway
   refuses is skipped with the reason, the others work.
@@ -465,7 +470,7 @@ work](docs/troubleshooting.en.md).
   `self_mark` and the IPv6 address pool are on the Advanced tab. Console
   only: your own engine as a file (`byway core /tmp/FILE.gz`),
   `byway update --rollback`, `byway core restore`.
-- **A console menu** — `byway menu`, the same actions.
+- **A console menu** — `byway menu`: summary, keys, lists, mode, service, checks, log, export and import. It has no settings, update, core, routes or devices — those are `byway set`, `byway update`, `byway core` and the panel.
 - **Export and import.** Settings and lists as one piece of text:
   `byway export` and `byway import`. The export leaves the key out by default
   (before 0.3.0 it included the key; without it, `--no-key`),
@@ -556,8 +561,8 @@ a failure — [how byway works](docs/architecture.en.md).
 | tab | what is there |
 |---|---|
 | **Overview** | whether it works, through what, and how to change that: state, key, connection mode, key check, failure behaviour |
-| **Lists** | what goes through the VPN: mode, your lists, ready-made lists, per-key routes |
-| **Network** | whose traffic to divert, DNS, Mux, QUIC rejection, VPN for programs on the router |
+| **Lists** | what goes through the VPN: mode, your lists, ready-made lists and routes with their own exits |
+| **Network** | per-device routing, DNS, Mux, QUIC rejection, VPN for programs on the router |
 | **Maintenance** | four sub-tabs: status (full state, environment check, report for a support request, log), updates (byway and the Xray core — the tested one or a version by number, in the background, progress on the page; auto-update), moving settings, statistics |
 | **Advanced** | language and values you change once in a lifetime; the "Addresses and ports" sub-tab holds the pool, resolver address, ports and mark |
 
@@ -605,7 +610,7 @@ gets both; a separate rpcd user without the second one does not see the key.
 | `byway presets` | download the ready-made lists; they take effect after `/etc/init.d/byway reload` |
 | `byway top [N]` | which list entries are actually used; needs statistics collection on (`show_usage`) |
 | `byway stat` | collect statistics now, without waiting for the schedule; also only with `show_usage` |
-| `byway update [--check\|--force\|--rollback\|--no-verify]` | whether a new byway version exists, and installing it; `--force` installs the latest GitHub release even if it is not newer than the installed one; `--rollback` returns the previous version from the copy; `--no-verify` skips the release signature check (when there is nothing to check with) |
+| `byway update [--check\|--force\|--rollback\|--no-verify]` | whether a new byway version exists, and installing it; `--force` reinstalls the release with the same version number; `--rollback` restores the previous version from the backup; the 0.4.3 installer checks the signature regardless of `--no-verify` |
 | `byway core [--check\|VERSION\|tested\|newest\|stable\|restore\|/tmp/FILE]` | whether an Xray-core update exists, and replacing the engine; `--check` only finds out; `VERSION` of an engine already next to it switches without a download; `restore` installs a missing engine; `/tmp/FILE` is your own build (a `.gz` with the binary or the release `.zip`); the old name `byway engine` still works |
 | `byway job update\|engine [VERSION]\|probe [LINK\|--all]\|gen\|presets\|restart\|reload\|import [--no-key]\|log` | internal, for the panel: an update, a core replacement, a key check, a config build, ready-list download, restart, reload or accepting an export in the background; `log` — progress, code 3 — still running |
 | `byway lang ru\|en` | output and web UI language |
@@ -630,7 +635,7 @@ thing — "Advanced → Language".
 ```sh
 byway update --check     # see whether a new version exists
 byway update             # install it
-byway update --force     # install the latest release even if it is not newer
+byway update --force     # reinstall the release with the same version number
 ```
 
 An update does not touch settings or lists. The installer asks about the
@@ -660,17 +665,17 @@ through a proxy):
 
 ```sh
 sh -c "$(curl -fsSL --proxy http://127.0.0.1:1603 \
-  https://raw.githubusercontent.com/tomon-one/byway/v0.4.1/install.sh)"
+  https://raw.githubusercontent.com/tomon-one/byway/v0.4.3/install.sh)"
 ```
 
-**Checking for a version and installing one are separate settings,** but
-installing works only on top of checking: with `update_check` off,
-auto-update has nothing to install.
+Version checks and automatic installation have separate settings.
+To stop automatic installation of a release that was already found,
+turn off `auto_update`.
 
 | | default | what it does |
 |---|---|---|
 | `update_check` | **on** | asks GitHub every 12–36 hours whether a newer release exists |
-| `auto_update` | off | installs what the check found on its own, at a set hour; does nothing without `update_check` |
+| `auto_update` | off | installs what the check found on its own, at a set hour |
 | `auto_update_hour` | `04` | that hour, by the router's clock |
 
 The interval between version checks is picked at random each time: a request
@@ -869,7 +874,7 @@ installers from 0.1.4 on put it in place. Download it separately:
 
 ```sh
 wget -O /tmp/byway-uninstall \
-  https://raw.githubusercontent.com/tomon-one/byway/v0.4.1/uninstall.sh
+  https://raw.githubusercontent.com/tomon-one/byway/v0.4.3/uninstall.sh
 sh /tmp/byway-uninstall
 ```
 
@@ -990,9 +995,9 @@ running on the previous one.
 
 **It runs every day on a live router** — the one this README starts with.
 
-**What none of this means.** byway has seen one router model and one OpenWrt
-branch (25.12), IPv6 was never tested at all, and full removal has been verified on a
-live router exactly once.
+Day-to-day operation was tested on one router model with OpenWrt 25.12.
+IPv6 through SOCKS was tested on a bench. Full removal was tested on a live
+router once.
 
 ---
 

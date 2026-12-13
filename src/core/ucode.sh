@@ -28,6 +28,9 @@ bw_uc_compile() {
 bw_uc_prep() {
     [ -n "$BW_SELF" ] || BW_SELF=$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")
     _ust=$(ls -lni "$BW_SELF" 2>/dev/null || true)
+    # И сам ucode: apk upgrade сменил формат байткода, старый кэш валил все
+    # команды «Bytecode version mismatch», cron тоже (2026-11-13).
+    [ -z "$_ust" ] || _ust="$_ust $(ls -lniL "$(command -v ucode)" /usr/lib/libucode.so* 2>/dev/null | tr '\n' ' ')"
     if [ -z "$_ust" ] || [ "$(head -n 1 "$BW_UCF" 2>/dev/null)" != "// $_ust" ]; then
         # Без своей части файл -- не byway (стенд подгрузил кусок под чужим
         # именем): пустая программа молча отдала бы пустой вывод.

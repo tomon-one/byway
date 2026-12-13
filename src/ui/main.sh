@@ -10,6 +10,15 @@ cli_uc() {
     BW_BADLIST=$BADLIST BW_TTY=$_ctty bw_uc "$@"
 }
 
+# Снимок, запись, сборка и возможный откат должны видеть одну правку списка.
+cli_lists() {
+    take_lock "$LIST_LOCK" "$(_t 'запись списков')" || return 1
+    trap 'rm -rf "$LIST_LOCK" 2>/dev/null || true' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    cli_uc "$@"
+}
+
 # Потолок журнала обращений. Без него потеря cron-задач растит журнал в
 # памяти без предела (~18 МБ в сутки), а когда кончится tmpfs, dnsmasq и
 # procd не смогут писать в /tmp. Цена -- один `wc -c` на команду.
@@ -59,8 +68,7 @@ case "${1:-}" in
   core)   shift; cmd_engine "$@" ;;
   on)     cli_uc onoff 1 ;;
   off)    cli_uc onoff ;;
-  add)    shift; cli_uc add "$@" ;;
-  del)    shift; cli_uc del "$@" ;;
+  add|del|list-write) cli_lists "$@" ;;
   # Без доводов -- сводка как «Основное» в панели; help -- все команды.
   "")     _bi=""; [ -t 0 ] && [ -t 1 ] && _bi=1
           BW_INTERACTIVE=$_bi cli_uc home ;;

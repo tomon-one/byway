@@ -105,9 +105,13 @@ function dr_system() {
 		dwarn(_t('не OpenWrt'), _t('byway рассчитан на OpenWrt, на другом может не работать'));
 	}
 	dok(_f('архитектура: %s', trim(run([ 'uname', '-m' ]).out)));
-	if (clock_bad())
+	if (trim(run([ 'ip', 'route', 'show', 'default' ]).out) === '')
+		dwarn(_t('нет маршрута по умолчанию (WAN)'),
+		      _t('без него туннель не встанет, а byway health скажет «связь с VPN не отвечает» — проверить WAN: ifstatus wan, ip route'));
+	if (clock_bad() || clock_future())
 		dbad(_f('часы роутера: %s', trim(run([ 'date', '+%Y-%m-%d %H:%M' ]).out)),
-		     _t('время не выставлено: загрузки по HTTPS не пройдут, ядро Xray может не запуститься. Проверить синхронизацию (Система → Время в LuCI, ntpd) и связь'));
+		     clock_bad() ? _t('время не выставлено: загрузки по HTTPS не пройдут, ядро Xray может не запуститься. Проверить синхронизацию (Система → Время в LuCI, ntpd) и связь')
+		                 : _t('часы убежали вперёд: сертификаты «ещё не действуют», и связь выглядит как отказ сети. Включить NTP (Система → Время в LuCI) или выставить время'));
 	// Отдельного /overlay может не быть (ram-профили, чистый ext4).
 	let mnt = fs.stat('/overlay') ? '/overlay' : '/';
 	let df = split(split(run([ 'df', '-k', mnt ]).out, '\n')[1] ?? '', /[ \t]+/);
@@ -312,20 +316,19 @@ function dr_config() {
 	// Перехват держит IPv4; клиент по RFC 6724 предпочитает AAAA.
 	if (trim(run([ 'ip', '-6', 'route', 'show', 'default' ]).out) !== '') {
 		if (u('ipv6') == '1') {
-			let mk = st_mark(), ok = false;
-			let re = regexp('fwmark ' + mk + '(/' + mk + ')?[ \t]+lookup ' + ST_RT + '([ \t]|$)');
-			for (let l in split(run([ 'ip', '-6', 'rule', 'show' ]).out, '\n')) if (match(l, re)) ok = true;
-			// Защита dnsmasq от DNS-rebind (на OpenWrt включена по умолчанию)
-			// выбрасывает AAAA из пула fakeip6 (fc00::/18 -- частный ULA):
-			// по доменам IPv6 не заворачивается, хотя правило есть (Ф9, п3-68).
-			// Перебор без стрелки: захват на ucode 22.03/23.05 роняет программу.
-			let rb = false, dh = cursor().get_all('dhcp') ?? {};
-			for (let n in dh) if (dh[n]['.type'] == 'dnsmasq' && dh[n].rebind_protection != '0') rb = true;
-			if (ok && rb)
-				dwarn(_t('IPv6 включён, но защита dnsmasq от DNS-rebind отбрасывает подставные адреса IPv6'),
-				      _t('домены списка идут через VPN только по IPv4 (подсети IPv6 -- заворачиваются). Чтобы и по IPv6: выключить защиту (Сеть → DHCP и DNS → «Защита от DNS-rebind») -- решение за вами, она закрывает подмену адресов внутри сети'));
-			else if (ok) dok(_t('IPv6 поднят и заворачивается наравне с IPv4'));
-			else dbad(_t('IPv6 включён в настройках, но правила для него в ядре нет'), _t('переложить правила: byway plumb on'));
+			if (!pl_has_rule([ '-6' ], pl_rule_re(st_mark())))
+				dbad(_t('IPv6 включён в настройках, но правила для него в ядре нет'), _t('переложить правила: byway plumb on'));
+			else if (!pl_has_route6())
+				dbad(_t('IPv6 включён, но локальный маршрут перехвата отсутствует'), _t('переложить правила: byway plumb on'));
+			else {
+				// Защита DNS-rebind отбрасывает подставные AAAA из частного пула.
+				let rb = false, dh = cursor().get_all('dhcp') ?? {};
+				for (let n in dh) if (dh[n]['.type'] == 'dnsmasq' && dh[n].rebind_protection != '0') rb = true;
+				if (rb)
+					dwarn(_t('IPv6 включён, но защита dnsmasq от DNS-rebind отбрасывает подставные адреса IPv6'),
+					      _t('домены списка идут через VPN только по IPv4 (подсети IPv6 -- заворачиваются). Чтобы и по IPv6: выключить защиту (Сеть → DHCP и DNS → «Защита от DNS-rebind») -- решение за вами, она закрывает подмену адресов внутри сети'));
+				else dok(_t('IPv6 поднят и заворачивается наравне с IPv4'));
+			}
 		} else if (u('list_mode') == 'all') {
 			dwarn(_t('IPv6 поднят, а перехват только по IPv4'), _t('в режиме «всё через VPN» соединения по IPv6 идут мимо туннеля: выключить IPv6 на WAN либо вернуться к режиму по спискам'));
 		} else {
@@ -345,9 +348,15 @@ function dr_config() {
 }
 
 function dr_dns() {
-	dr_head(_t('\nПерехват и соседние службы\n'));
-	let pid = st_xray_pid();
+	dr_head(_t('\nПерехват и соседние службы\n'));	let pid = st_xray_pid();
 	let own = g_dns_listen(false);
+	// Каждый экземпляр dnsmasq со своим confdir обязан получить файл byway:
+	// иначе домены списка через него резолвятся мимо туннеля (аудит 0.4.3).
+	let miss = '';
+	for (let d in dm_dirs()) if (!fs.stat(d + '/' + DM_DNS)) miss += ' ' + d;
+	if (miss !== '')
+		dwarn(_f('не все экземпляры dnsmasq направлены на byway:%s', miss),
+		      _t('у них свой каталог добавок, и домены списка через них резолвятся мимо туннеля — применить: byway plumb on'));
 	if (index(dm_servers(), own) >= 0)
 		dok(_t('dnsmasq направлен на byway'));
 	else if (u('enabled') != '1' || pid === '')
@@ -397,11 +406,52 @@ function dr_dns() {
 		      _t('маршрут решает DNS: устройство с «Приватным DNS», DoH в браузере или чужим резолвером в настройках уйдёт напрямую, и byway этого не увидит. Шифрованный DNS («Приватный DNS», DoH) выключается только на самом устройстве: перехват 53-го порта его не берёт. Чужой резолвер без шифрования ловит перехват 53-го порта в firewall. Для всех трёх случаев годятся ПОДСЕТИ сервиса рядом с доменами: подсеть работает по адресу, а значит и для того, кто спросил адрес не у роутера. Но подсети покрывают ТОЛЬКО IPv4: клиент, получивший AAAA, уйдёт мимо них'));
 }
 
+// Устройство с особым режимом работает только в сети, которую byway
+// перехватывает: у br-iot и своего моста правило не срабатывает, а панель и
+// status молчали (аудит 0.4.3).
+function dr_devices() {
+	let bwif = ' ' + trim(u('interface')) + ' ';
+	if (bwif == '  ') return;
+	// Пары «мост адрес» -- строками: ucode 22.03 спотыкался на вложенных
+	// массивах в этом месте (аудит 0.4.3).
+	let nets = [], net = uci.cursor().get_all('network') ?? {};
+	for (let n in net) {
+		let s = net[n], a = '', d = '';
+		if (s == null) continue;
+		// uci отдаёт ipaddr и строкой, и списком (на стенде -- списком).
+		if (type(s.ipaddr) == 'string') a = s.ipaddr;
+		else if (type(s.ipaddr) == 'array' && length(s.ipaddr)) a = s.ipaddr[0];
+		if (a != '') a = split(a, '/')[0];
+		if (a == '' || !lj_v4_ok(a, false)) continue;
+		if (type(s.device) == 'string') d = s.device;
+		if (d == '') d = 'br-' + n;
+		push(nets, d + ' ' + a);
+	}
+	let all = uci.cursor().get_all('byway') ?? {};
+	for (let n in all) {
+		let s = all[n];
+		if (s == null || s['.type'] != 'device' || s.enabled == '0') continue;
+		let ip = type(s.ip) == 'string' ? s.ip : '';
+		if (!lj_v4_ok(ip, true)) continue;
+		let o = split(ip, '.'), p3 = o[0] + '.' + o[1] + '.' + o[2] + '.', br = '';
+		for (let e in nets) {
+			let f = split(e, ' '), q = split(f[1], '.');
+			if (q[0] + '.' + q[1] + '.' + q[2] + '.' == p3) { br = f[0]; break; }
+		}
+		// Сеть не опознана -- молчим: гадать хуже, чем не сказать.
+		if (br == '' || index(bwif, ' ' + br + ' ') >= 0) continue;
+		dwarn(_f('устройство %s (%s): сеть %s вне перехвата', n, ip, br),
+		      _t('byway.main.interface эту сеть не включает, и правило устройства не сработает — сеть идёт как обычная. Добавить её: byway set interface …'));
+	}
+}
+
 function dr_marks() {
 	// Чужое правило по той же метке -- дыра: удаление нашего её не закроет.
 	let mk = st_mark(), n = 0;
+	// Граница значения: «mark='0x100000» ловил и 0x1000000 — проверка давала
+	// ложное «ok» или «лишнее правило» (аудит 0.4.3).
 	for (let l in split(run([ 'uci', 'show', 'firewall' ]).out, '\n'))
-		if (index(l, "mark='" + mk) >= 0) n++;
+		if (match(l, regexp("mark='" + mk + "(/[^']*)?'"))) n++;
 	if (n > 1)
 		dwarn(_f('правил firewall с меткой %s: %s', mk, n), _t('лишнее оставит дыру после удаления byway — проверить: uci show firewall | grep mark'));
 	else if (n == 0)
@@ -425,19 +475,37 @@ function dr_files() {
 	secs = sort(secs, (a, b) => a['.index'] - b['.index']);
 	for (let s in secs) {
 		if (s.enabled == '0') continue;
-		let rn = s['.name'], lb = s.label ?? '', has = false;
-		for (let k in urls) {
-			if (k === '') continue;
-			// Мерка метки -- как у сборки (pk_label, Ф9, п4-78).
-			if (pk_label(k) == lb) { has = true; break; }
-		}
+		let rn = s['.name'], rtype = s['type'] ?? 'key';
 		let st = fs.stat(routes + '/' + rn + '.lst');
-		if (!has)
-			dbad(_f('направление «%s»: ключа с меткой «%s» нет', rn, lb), _t('выбрать существующий ключ либо убрать направление'));
-		else if (!st || !st.size)
-			dwarn(_f('направление «%s»: список пуст', rn), _t('наполнить список либо убрать направление'));
-		else
-			dok(_f('направление «%s» ведёт в «%s»', rn, lb));
+		if (rtype == 'key') {
+			let lb = s['label'] ?? '', has = false;
+			for (let k in urls) {
+				if (k === '') continue;
+				// Мерка метки -- как у сборки (pk_label, Ф9, п4-78).
+				if (pk_label(k) == lb) { has = true; break; }
+			}
+			if (!has)
+				dbad(_f('направление «%s»: ключа с меткой «%s» нет', rn, lb), _t('выбрать существующий ключ либо убрать направление'));
+			else if (!st || !st.size)
+				dwarn(_f('направление «%s»: список пуст', rn), _t('наполнить список либо убрать направление'));
+			else
+				dok(_f('направление «%s» ведёт в «%s»', rn, lb));
+		} else if (rtype == 'interface') {
+			let ifn = s['interface'] ?? '';
+			if (!fs.stat('/sys/class/net/' + ifn))
+				dbad(_f('направление «%s»: интерфейса %s нет', rn, ifn), _t('поднять интерфейс либо убрать направление'));
+			else if (!st || !st.size)
+				dwarn(_f('направление «%s»: список пуст', rn), _t('наполнить список либо убрать направление'));
+			else
+				dok(_f('направление «%s» уходит в интерфейс «%s»', rn, ifn));
+		} else {
+			if (!st || !st.size)
+				dwarn(_f('направление «%s»: список пуст', rn), _t('наполнить список либо убрать направление'));
+			else if (rtype == 'direct')
+				dok(_f('направление «%s» идёт напрямую', rn));
+			else
+				dok(_f('направление «%s» идёт в отказ', rn));
+		}
 	}
 	// Файл удалённого направления byway не читает, но и не убирает.
 	for (let f in dr_ls(routes, '.lst')) {
@@ -586,6 +654,7 @@ function dr_run() {
 	dr_updates();
 	dr_config();
 	dr_dns();
+	dr_devices();
 	dr_marks();
 	dr_files();
 	dr_rivals();

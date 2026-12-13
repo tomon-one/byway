@@ -38,7 +38,31 @@ function pk_pctd(s) {
 // мерка для разбора, status, probe, keys и сборки направлений.
 function pk_label(k) {
     let h = index(k ?? '', '#');
-    return h < 0 ? '' : replace(pk_pctd(substr(k, h + 1)), /[\x01-\x1f\x7f]/g, '');
+    if (h < 0) return '';
+    // Регулярка с диапазонами байтов портила UTF-8 на старом ucode.
+    // Проверяем целую последовательность, включая границы кодовой точки.
+    let text = pk_pctd(substr(k, h + 1)), label = '';
+    let minimum = [ 0, 0, 0xa0, 0x800, 0x10000 ];
+    for (let i = 0, n = length(text); i < n;) {
+        let start = i, lead = ord(text, i++) & 0xff;
+        if (lead < 0x80) {
+            if (lead >= 0x20 && lead != 0x7f) label += substr(text, start, 1);
+            continue;
+        }
+        if (lead < 0xc2 || lead > 0xf4) continue;
+        let width = lead < 0xe0 ? 2 : (lead < 0xf0 ? 3 : 4);
+        let code = lead & (0x7f >> width), end = start + width;
+        while (i < end && i < n) {
+            let byte = ord(text, i) & 0xff;
+            if ((byte & 0xc0) != 0x80) break;
+            code = (code << 6) | (byte & 0x3f);
+            i++;
+        }
+        if (i == end && code >= minimum[width] && code <= 0x10ffff &&
+            (code < 0xd800 || code > 0xdfff))
+            label += substr(text, start, width);
+    }
+    return label;
 }
 
 function pk_b64d(s) {
@@ -71,12 +95,56 @@ function pk_flush() {
     for (let k in [ 'PASS', 'USER', 'OBFSPW' ]) pk_put('J_' + k, pk_jstr(PK_N[k] ?? ''));
 }
 
+// Порт -- числом 1..65535. Проверка общая, но vmess и ss выходят из разбора
+// раньше неё (pk_stop): без вызова в ветках они принимали порт 99999, и
+// отказывала уже сборка, то есть вся подписка не применялась.
+function pk_port_ok() {
+    if (!match(PK_N.PORT, /^[0-9]+$/) || int(PK_N.PORT) < 1 || int(PK_N.PORT) > 65535) {
+        pk_flush(); pk_dief("порт в ссылке недопустим: %s", PK_N.PORT);
+    }
+}
+
+// Транспорт и защита -- с алиасами и без учёта регистра. Xray-core принимает
+// splithttp, websocket, mkcp, gun и любой регистр, а byway отвергал их как
+// негодные (аудит 0.4.3). Имя сервера -- строчными: ядро сравнивает имена без
+// регистра, а правило-исключение писалось дословно `full:Example.COM` и не
+// совпадало (аудит 0.4.3).
+function pk_norm() {
+    // Порт -- числом: «01602» печатался как есть, а в endpoint wireguard
+    // уходил строкой (аудит 0.4.3).
+    if (match(PK_N.PORT, /^[0-9]+$/)) PK_N.PORT = '' + int(PK_N.PORT);
+    let T = { splithttp: 'xhttp', websocket: 'ws', mkcp: 'kcp', gun: 'grpc' };
+    let t = lc(PK_N.TYPE);
+    PK_N.TYPE = T[t] ?? t;
+    PK_N.SEC = lc(PK_N.SEC);
+    if (PK_N.HOST != null && !lj_v4_ok(PK_N.HOST, false)) PK_N.HOST = lc(PK_N.HOST);
+    if (PK_N.SNI != null && !lj_v4_ok(PK_N.SNI, false)) PK_N.SNI = lc(PK_N.SNI);
+    if (PK_N.WSHOST != null && !lj_v4_ok(PK_N.WSHOST, false)) PK_N.WSHOST = lc(PK_N.WSHOST);
+    // Точка на конце — та же имя, но правило `full:` с ней не совпадёт.
+    for (let k in [ 'HOST', 'SNI', 'WSHOST' ])
+        if (PK_N[k] != null && substr(PK_N[k], length(PK_N[k]) - 1, 1) == '.')
+            PK_N[k] = substr(PK_N[k], 0, length(PK_N[k]) - 1);
+}
+
+// Имя сервера: односоставное (vpn, localhost), с точкой на конце и с
+// подчёркиванием — годятся, DNS их разрешит. Прежняя мерка требовала точку
+// внутри и отвергала их словами «нужен IPv4 или имя» (аудит 0.4.3).
+function pk_host_ok(h) {
+	let s = h;
+	if (substr(s, length(s) - 1, 1) == '.') s = substr(s, 0, length(s) - 1);
+	if (s === '' || length(s) > 253) return false;
+	for (let p in split(s, '.'))
+		if (p === '' || length(p) > 63 || !_only(p, ALNUM + '_-')) return false;
+	return true;
+}
+
 function pk_node_json_ok() {
+    pk_norm();
     // Адрес сервера -- IPv4 или имя: «socks://», «vpn.» и обрезки ссылок
     // принимались и записывались ключом (Ф9, п2-26).
-    if (!lj_v4_ok(PK_N.HOST, false) && !_domain_ok(PK_N.HOST)) {
+    if (!lj_v4_ok(PK_N.HOST, false) && !pk_host_ok(PK_N.HOST)) {
         pk_flush();
-        pk_dief("адрес сервера в ключе не годится: «%s» — нужен IPv4 или имя", PK_N.HOST);
+        pk_dief("адрес сервера в ключе не годится: «%s» — нужен IPv4 или имя узла (vpn, localhost, example.com)", PK_N.HOST);
     }
     for (let p in [ ['адрес', PK_N.HOST], ['id', PK_N.UUID], ['пароль', PK_N.PASS],
                     ['user', PK_N.USER], ['method', PK_N.METHOD], ['type', PK_N.TYPE],
@@ -144,11 +212,10 @@ function pk_qpa(names) { for (let n in names) { let v = pk_qp(n); if (v != '') r
 function pk_qp_json(name) {
     let v = pk_qraw(name);
     if (v == null) return '';
-    for (let p in [ ['%2F', '/'], ['%3A', ':'], ['%2C', ','], ['%20', ' '], ['%3D', '='],
-                    ['%26', '&'], ['%7B', '{'], ['%7D', '}'], ['%22', '"'], ['%5B', '['],
-                    ['%5D', ']'] ])
-        v = replace(v, p[0], p[1]);
-    return pk_nl(v);
+    // Раскодируется всё, оба регистра %XX: прежний список знал только
+    // заглавные, и extra в нижнем регистре отвергался как «не один объект
+    // JSON» (аудит 0.4.3).
+    return pk_nl(pk_pctd(v));
 }
 
 function parse_key(URL, prev_sni, prev_wshost) {
@@ -163,18 +230,23 @@ function parse_key(URL, prev_sni, prev_wshost) {
 		    TYPE: 'tcp', SEC: 'none', PATH: '/', FP: 'chrome',
 		    PBK: '', SID: '', FLOW: '', MODE: '', ALPN: '',
 		    HDR: '', SEED: '', SVC: '', AUTH: '', SPX: '', PQV: '',
-		    ENC: '', QSEC: '', QKEY: '', EXTRA: '', INSEC: '',
+		    ENC: '', QSEC: '', QKEY: '', EXTRA: '', FM: '', INSEC: '',
 		    OBFS: '', OBFSPW: '', HOP: '', PIN: '', VCN: '',
 		    WGKEY: '', WGPUB: '', WGPSK: '', WGADDR: '', WGMTU: '', WGRES: '', WGKA: ''
 		};
-		let scheme = pk_before(URL, '://');
+		// Схема -- без учёта регистра: подписка её опускала, а `byway key`
+		// и `check` отвергали VLESS:// как «неизвестный вид» (аудит 0.4.3).
+		let scheme = lc(pk_before(URL, '://'));
 		pk_put('N_SCHEME', scheme);
 		PK_R.scheme = scheme;
-		if (!(scheme in [ 'vless', 'trojan', 'socks', 'vmess', 'ss', 'hysteria2', 'hy2', 'wireguard', 'wg' ])) {
+		if (!(scheme in [ 'vless', 'trojan', 'socks', 'vmess', 'ss', 'hysteria2', 'hy2', 'wireguard', 'wg', 'http' ])) {
 		    // В Xray-core нет исходящего tuic, а hysteria -- только вторая версия
 		    // (сверено по исходникам 26.9.30).
 		    if (scheme == 'hysteria' || scheme == 'tuic')
 		        pk_dief("%s в Xray-core нет; из похожего есть hysteria2", scheme);
+		    // HTTPS-прокси: Xray-клиент HTTP не умеет TLS до прокси.
+		    if (scheme == 'https')
+		        pk_dief("ключ https:// не поддержан: Xray-core не умеет TLS до HTTP-прокси; нужен http:// или свой outbound");
 		    pk_dief("неизвестный вид ссылки: %s", scheme);
 		}
 		let rest = pk_after(URL, '://');
@@ -218,6 +290,10 @@ function parse_key(URL, prev_sni, prev_wshost) {
 		    // alterId из Xray-core убран: только AEAD.
 		    if (PK_N.AID != '0') pk_warnf("aid=%s у vmess Xray-core не поддерживает (только AEAD, aid=0): сервер старого vmess не ответит", PK_N.AID);
 		    PK_N.ALPN = pk_jf(o, 'alpn');
+		    // Массив alpn клиенты пишут как ["h2","http/1.1"]: строкой он
+		    // выходил с кавычками и скобками, и ключ отвергался с ложной
+		    // причиной «в поле кавычка» (аудит 0.4.3).
+		    if (type(o['alpn']) == 'array') PK_N.ALPN = join(',', map(o['alpn'], (x) => '' + x));
 		    // Имя vmess -- поле ps внутри base64: панель его показывает, консоль
 		    // -- нет (прогон 5). Только для показа: направления ищут по «#».
 		    PK_N.PS = replace(pk_jf(o, 'ps'), /[\x01-\x1f\x7f]/g, '');
@@ -231,6 +307,7 @@ function parse_key(URL, prev_sni, prev_wshost) {
 		        if (!(k in [ 'v', 'ps', 'add', 'port', 'id', 'aid', 'scy', 'net', 'type', 'host',
 		                     'path', 'tls', 'sni', 'alpn', 'fp' ]))
 		            pk_warnf("параметр ссылки «%s» byway в конфиг не переносит — стоит проверить, важен ли он", k);
+		    pk_port_ok();
 		    pk_node_json_ok();
 		    pk_flush(); pk_stop();
 		}
@@ -269,6 +346,7 @@ function parse_key(URL, prev_sni, prev_wshost) {
 		    // Без порта взялся бы сам адрес: "port": example.com.
 		    if (PK_N.PORT == PK_N.HOST) PK_N.PORT = '443';
 		    PK_N.PROTO = 'shadowsocks';
+		    pk_port_ok();
 		    pk_node_json_ok();
 		    pk_flush(); pk_stop();
 		}
@@ -287,7 +365,8 @@ function parse_key(URL, prev_sni, prev_wshost) {
 		if (substr(hostport, 0, 1) == '[') { pk_flush(); pk_dief("адрес IPv6 в ключе не поддержан: %s — нужен IPv4 или имя", hostport); }
 		PK_N.HOST = pk_before(hostport, ':');
 		PK_N.PORT = pk_lastafter(hostport, ':');
-		if (PK_N.PORT == PK_N.HOST) PK_N.PORT = '443';
+		// У http:// порт по умолчанию 80, у остальных схем -- 443.
+		if (PK_N.PORT == PK_N.HOST) PK_N.PORT = scheme == 'http' ? '80' : '443';
 		PK_QUERY = index(rest2, '?') >= 0 ? pk_after(rest2, '?') : '';
 
 		if (scheme == 'vless') { PK_N.UUID = ui; PK_N.PROTO = 'vless'; }
@@ -304,6 +383,26 @@ function parse_key(URL, prev_sni, prev_wshost) {
 		    PK_N.USER = pk_before(su, ':'); PK_N.PASS = pk_after(su, ':');
 		    if (PK_N.USER == su) { PK_N.USER = ''; PK_N.PASS = ''; }
 		    PK_N.PROTO = 'socks';
+		}
+		else if (scheme == 'http') {
+		    let hu = pk_pctd(ui);
+		    // «логин:пароль» бывают и в base64, как у socks.
+		    if (hu != '' && index(hu, ':') < 0) {
+		        let hd = pk_b64d(hu);
+		        if (index(hd, ':') >= 0) hu = hd;
+		    }
+		    PK_N.USER = pk_before(hu, ':'); PK_N.PASS = pk_after(hu, ':');
+		    if (PK_N.USER == hu) { PK_N.USER = ''; PK_N.PASS = ''; }
+		    // HTTP-прокси идёт по голому TCP, без TLS; «sni»/«host» из ссылки
+		    // не нужны и не пишутся.
+		    PK_N.TYPE = 'tcp'; PK_N.SEC = 'none';
+		    PK_N.PROTO = 'http';
+		}
+		// Пароль без логина прокси не примет: `socks://:pass@…` раньше молча
+		// терял пароль, и сервер отвечал 407 без причины (аудит 0.4.3).
+		if ((PK_N.PROTO == 'socks' || PK_N.PROTO == 'http') && PK_N.USER == '' && PK_N.PASS != '') {
+		    pk_warn("в ссылке пароль без логина: прокси его не примет, пароль отброшен");
+		    PK_N.PASS = '';
 		}
 
 		// Параметры раскодируются целиком (pk_qp): кавычку, косую и управляющие
@@ -332,6 +431,7 @@ function parse_key(URL, prev_sni, prev_wshost) {
 		PK_N.SEED = pk_qp('seed'); PK_N.SVC = pk_qp('serviceName'); PK_N.AUTH = pk_qp('authority');
 		PK_N.SPX = pk_qp('spx'); PK_N.PQV = pk_qp('pqv'); PK_N.ENC = pk_qp('encryption');
 		PK_N.QSEC = pk_qp('quicSecurity'); PK_N.QKEY = pk_qp('key'); PK_N.EXTRA = pk_qp_json('extra');
+		PK_N.FM = pk_qp('fm');
 		PK_N.INSEC = pk_qp('allowInsecure') || pk_qp('insecure');
 		// pcs -- имя у v2rayN, pinSHA256 -- у hysteria2; значение одно и то же.
 		PK_N.PIN = pk_qp('pcs') || pk_qp('pinSHA256');
@@ -396,10 +496,20 @@ function parse_key(URL, prev_sni, prev_wshost) {
 		    if (PK_N.WGRES != '' && !pk_grepq(/^[0-9]{1,3},[0-9]{1,3},[0-9]{1,3}$/, PK_N.WGRES)) {
 		        pk_flush(); pk_dief("reserved в ключе wireguard -- не три числа через запятую: %s", PK_N.WGRES);
 		    }
+		    // Ядро ждёт три байта: 256…999 проходили образец и падали внутри
+		    // Go с «uint8» вместо понятного отказа (аудит 0.4.3).
+		    if (PK_N.WGRES != '') for (let r in split(PK_N.WGRES, ','))
+		        if (int(r) > 255) { pk_flush(); pk_dief("reserved в ключе wireguard -- три числа от 0 до 255: %s", PK_N.WGRES); }
 		    if (PK_N.WGKA != '' && !pk_grepq(/^[0-9]{1,5}$/, PK_N.WGKA)) { pk_flush(); pk_dief("keepalive в ключе wireguard -- не число: %s", PK_N.WGKA); }
 		}
 		if (PK_N.PIN != '' && !pk_grepq(/^[0-9a-fA-F:,]+$/, PK_N.PIN)) {
 		    pk_flush(); pk_dief("отпечаток сертификата (pcs, pinSHA256) -- не шестнадцатеричный: %s", PK_N.PIN);
+		}
+		// Отпечаток SHA-256 -- ровно 64 шестнадцатеричных знака (двоеточия не
+		// считаются): обрезанный ловило ядро, а не byway (аудит 0.4.3).
+		if (PK_N.PIN != '' && length(replace(PK_N.PIN, /[^0-9a-fA-F]/g, '')) != 64) {
+		    let np = length(replace(PK_N.PIN, /[^0-9a-fA-F]/g, ''));
+		    pk_flush(); pk_dief("отпечаток сертификата (pcs, pinSHA256) должен быть 64 шестнадцатеричных знака, а тут %s", sprintf('%s: %s', np, PK_N.PIN));
 		}
 		if (PK_N.VCN != '' && !pk_grepq(/^[A-Za-z0-9.,*-]+$/, PK_N.VCN)) {
 		    pk_flush(); pk_dief("имя для проверки сертификата (vcn) -- не имя хоста: %s", PK_N.VCN);
@@ -410,9 +520,7 @@ function parse_key(URL, prev_sni, prev_wshost) {
 		// только разбором, и порт 99999 вставал активным, а сборка отвергала всю
 		// подписку (Ф9, п1-14, прогон 5). sni и Host с «@» и прочим не именем
 		// уходили в конфиг как есть.
-		if (!match(PK_N.PORT, /^[0-9]+$/) || int(PK_N.PORT) < 1 || int(PK_N.PORT) > 65535) {
-		    pk_flush(); pk_dief("порт в ссылке недопустим: %s", PK_N.PORT);
-		}
+		pk_port_ok();
 		// pk_dief -- с одной подстановкой: имя поля -- в тексте.
 		// host -- первым: sni без своего значения берёт host.
 		if (PK_N.WSHOST != null && PK_N.WSHOST != '' && !pk_grepq(/^[A-Za-z0-9._:,*-]+$/, PK_N.WSHOST)) {
@@ -424,16 +532,30 @@ function parse_key(URL, prev_sni, prev_wshost) {
 		// extra подставляется в конфиг объектом, мимо pk_node_json_ok: ровно один
 		// объект и ничего вокруг (`{} } }, "settings": {…}` закрыл бы xhttpSettings
 		// и дописал свой settings). Вид скобок не различаем -- ядро отвергнет.
-		if (PK_N.EXTRA != '' && !pk_json_obj_ok(PK_N.EXTRA)) {
-		    pk_flush();
-		    pk_die("параметр extra в ссылке -- не один объект JSON: он подставляется в конфиг как есть, и такая ссылка переписывает соседние поля, включая адрес сервера и защиту");
+		// Предел размера -- как у fm: подписка до 4 МБ разбирается посимвольно
+		// и на 128-256 МБ съедала память (аудит 0.4.3).
+		if (PK_N.EXTRA != '') {
+		    if (length(PK_N.EXTRA) > 4096) { pk_flush(); pk_die("параметр extra в ссылке слишком длинный (больше 4096 знаков)"); }
+		    if (!pk_json_obj_ok(PK_N.EXTRA)) {
+		        pk_flush();
+		        pk_die("параметр extra в ссылке -- не один объект JSON: он подставляется в конфиг как есть, и такая ссылка переписывает соседние поля, включая адрес сервера и защиту");
+		    }
+		}
+		// fm -- объект finalmask, как extra: ровно один объект и предел размера,
+		// иначе ключ перепишет соседние поля streamSettings.
+		if (PK_N.FM != '') {
+		    if (length(PK_N.FM) > 4096) { pk_flush(); pk_die("параметр fm в ссылке слишком длинный (больше 4096 знаков)"); }
+		    if (!pk_json_obj_ok(PK_N.FM)) {
+		        pk_flush();
+		        pk_die("параметр fm в ссылке -- не один объект JSON: он подставляется в конфиг как есть и переписывает соседние поля");
+		    }
 		}
 
 		// Имена параметров В ССЫЛКЕ -- соглашение клиентов; незнакомые называем,
 		// чтобы человек узнал, что из ссылки не перенесено.
 		let known = [ 'type', 'security', 'sni', 'fp', 'alpn', 'path', 'host', 'headerType', 'seed',
 		              'serviceName', 'mode', 'authority', 'pbk', 'sid', 'spx', 'pqv', 'flow',
-		              'encryption', 'quicSecurity', 'key', 'extra', 'allowInsecure', 'insecure',
+		              'encryption', 'quicSecurity', 'key', 'extra', 'fm', 'allowInsecure', 'insecure',
 		              'pinSHA256', 'pcs', 'vcn' ];
 		if (PK_N.PROTO == 'hysteria') push(known, 'obfs', 'obfs-password', 'mport');
 		if (PK_N.PROTO == 'wireguard')

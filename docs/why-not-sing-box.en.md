@@ -1,11 +1,15 @@
 # Why byway runs on Xray-core only
 
-The short answer: **[sing-box](https://sing-box.sagernet.org/) is a good engine, but it gives byway nothing and
-costs a lot.** Below are the numbers behind that decision, so the question does
-not have to be asked again.
+The short answer: **upstream [sing-box](https://sing-box.sagernet.org/) is a good engine, but it gives byway nothing and
+costs a lot.** The `sing-box-extended` fork does have xhttp/kcp, but it is a
+fork rather than a package from the feeds, and it does not remove the other
+objections. Below are the numbers behind the decision, so the question does not
+have to be asked again.
 
-Decided on 7 September 2026. Not for good: the end of this page says what would
-have to change for the analysis to be worth redoing.
+Decided on 7 September 2026. Re-checked on 14 November 2026: upstream
+sing-box 1.14.4 still has neither xhttp nor kcp; the `sing-box-extended` fork
+has both. The decision stands for now, but the reason has narrowed: it is not
+that sing-box cannot, it is that only a fork can.
 
 ---
 
@@ -28,30 +32,42 @@ So "impossible" is not the issue. The trade is.
 
 ### The xhttp and kcp transports
 
-sing-box's list of transports is closed: HTTP, WebSocket, QUIC, gRPC,
-HTTPUpgrade. Its [documentation](https://sing-box.sagernet.org/configuration/shared/v2ray-transport/) names what is absent — mKCP is listed explicitly,
-and xhttp never existed there at all.
+**Upstream sing-box 1.14.4** (2026-10-24) knows only HTTP, WebSocket, QUIC,
+gRPC and HTTPUpgrade; its documentation says "No mKCP transport" explicitly,
+and xhttp has never appeared. PRs #4326 (xhttp) and #3879 (xhttp+kcp) were
+closed unmerged in July 2026. So the ordinary `sing-box` from the OpenWrt feeds
+will not carry xhttp/kcp keys.
 
-byway parses seven transports, and sing-box cannot carry two of them. Some keys
-that work today would stop working on the second engine, and people would have
-to know which key goes with which engine.
+**The `sing-box-extended` fork** (`shtorm-7`, 1.14.3-extended-2.7.3,
+2026-10-19) added `v2rayxhttp` and `v2raykcp`; release 2.7.3 includes "port
+upstream Xray fixes" for xhttp. So the rumour is right: xhttp exists in the
+fork, and compatibility with new Xray is maintained there. But it is a fork,
+not a package from the feeds.
+
+For byway this means the second engine would not be `apk add sing-box` but a
+dependency on a third-party fork, its releases and its catch-up with Xray. The
+xhttp compatibility track (broken after an Xray change, fixed in 2.7.3) is one
+more thing to watch.
 
 ### Usage accounting
 
 byway can show which sites from your list you actually use — that helps you
 decide what to drop from it. The data comes from Xray-core's access log.
 
-sing-box has no such log. Destination addresses only appear in the general log
-at a verbose level, mixed in with everything else and in a different shape. So
-the feature would either disappear on the second engine or require a separate
-parser for a second format.
+sing-box has no separate access log: `log` only has `disabled`, `level`,
+`output` and `timestamp`. The Clash API exposes a connection list (YACD reads
+it), but that is a different mechanism and a different shape; byway's usage
+accounting does not work on it without separate code. So the feature would
+either disappear on the second engine or require a separate parser for another
+source.
 
 ### Two incompatible config dialects
 
 Over its recent releases sing-box removed a fair amount from its configuration:
-legacy DNS server forms, some special outbound kinds, several inbound fields,
-GeoIP and Geosite database support. A config written for the version shipped in
-your firmware may be rejected by a newer one, and the other way round.
+legacy DNS server forms (1.12), DNS cache and ACME (1.14), the TUN stack
+(1.15), GeoIP and Geosite database support (1.8). A config written for the
+version shipped in your firmware may be rejected by a newer one, and the other
+way round.
 
 byway would have to detect the engine version and branch on it — on top of
 branching on the engine itself.
@@ -70,11 +86,11 @@ byway would have to work out not just "which engine" and "which version" but
 
 ## What sing-box offers in return
 
-Protocols Xray-core does not have: TUIC, AnyTLS, ShadowTLS and others. Hysteria2
-and WireGuard were on this list until autumn 2026: Xray-core added Hysteria2 in
-26.1.13, it has had WireGuard for a long time, and byway parses both links
-since release 0.2.4 (Hysteria2 — on engine 26.3.27 or newer: before it the
-protocol settings changed from release to release). Of what remains, mostly TUIC gets asked for.
+Protocols Xray-core does not have: TUIC, AnyTLS, ShadowTLS, Naive, Snell, SSH
+and others. Hysteria2 and WireGuard used to be on this list: WireGuard has been
+in Xray for a long time, Hysteria2 appeared in 26.3.27 (release notes), and
+byway parses both links since release 0.2.4. Of what remains, mostly TUIC gets
+asked for.
 
 Like Hysteria2, it runs over QUIC, that is, over UDP. In some regions of Russia UDP is the first thing to be
 throttled — long and widely documented, and matching what we see on a working
@@ -108,12 +124,14 @@ Packages from OpenWrt 25.12.5 firmware, `mipsel_24kc` architecture:
 
 | package | size |
 |---|---|
-| `sing-box` | 15.3 MB |
-| `sing-box-tiny` | 10.8 MB |
-| `xray-core` | 10.5 MB |
+| `sing-box` 1.13.21 | 15.3 MB |
+| `sing-box-tiny` 1.13.21 | 10.8 MB |
+| `xray-core` 26.10.21 | 10.7 MB |
 
-Two engines side by side will not fit on a router with modest flash, so it would
-have been a choice of one at install time, not a switch.
+`sing-box-extended` is not in the OpenWrt feeds: it would have to be installed
+as a separate build. Two engines side by side will not fit on a router with
+modest flash, so it would have been a choice of one at install time, not a
+switch.
 
 ---
 
@@ -123,15 +141,21 @@ None of these on its own overturns the decision — the objections add up, and
 removing one leaves the rest. But each removes an objection, and if two of them
 come together the analysis is worth redoing:
 
-1. **sing-box learns xhttp** — then it could be exercised on the same key as
-   Xray-core rather than blind.
-2. **Real demand appears for TUIC** from people for whom it genuinely works
+1. **xhttp and kcp appear in upstream sing-box**, not only in a fork — then the
+   second engine becomes an ordinary package rather than a third-party build.
+   The `sing-box-extended` fork has already closed this point, but at the cost
+   of depending on the fork.
+2. **The `sing-box-extended` fork enters the OpenWrt feeds or becomes
+   official** — then it can be installed as a package instead of a side build.
+3. **Real demand appears for TUIC** from people for whom it genuinely works
    better — on their line, not in theory. (byway parses Hysteria2 since
    0.2.4.)
-3. **sing-box configs stop drifting between versions** — then the branching
+4. **sing-box configs stop drifting between versions** — then the branching
    becomes one-dimensional.
 
-Until then byway stays on one engine. This is not about sing-box being worse; it
-is about a second engine helping nobody here while being able to confuse.
+None of this is in upstream yet; the fork closes only the transports, not the
+other objections. So byway stays on one engine. This is not about sing-box
+being worse; it is about a second engine helping nobody here while being able
+to confuse.
 
 If your experience differs, [tell us](https://github.com/tomon-one/byway/issues).

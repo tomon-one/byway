@@ -64,10 +64,11 @@ tagged `dns-in` listens there; the first routing rule hands it to the
 `dns-out` outbound, which passes queries to the built-in DNS. Its servers:
 
 - [`fakedns`](https://xtls.github.io/en/config/fakedns.html) for names in the merged list (your own `domains.lst`, the
-  ready-made lists in `list preset`, the per-route lists) and for
-  `full:example.com`;
+  ready-made lists in `list preset`, lists of routes with their own key) and for
+  `full:example.com`. Direct, block, and interface routes get regular DNS answers;
 - `dns_upstream`, then `dns_upstream2` (`none` disables it) for everything
-  else;
+  else. With `dns_route=direct`, a local TCP resolver can use a dedicated port,
+  for example `tcp://127.0.0.1:1053`;
 - `dns_bootstrap`, only to resolve the `dns_upstream*` hostnames themselves
   when they are given as names. If a resolver is given by name and
   `dns_bootstrap` is empty, `byway gen` warns and uses
@@ -100,7 +101,7 @@ name either, hits the `block` rule.
 
 ### Interception in nft
 
-`byway nft` (`pl_ruleset` in `uc/plumb.uc`) prints the whole table without
+`byway nft` (`pl_ruleset` in `uc/nft.uc`) prints the whole table without
 applying anything. Sets: `fakeip` (the pool), `privnets` (`0/8`, `10/8`, `127/8`,
 `169.254/16`, `172.16/12`, `192.168/16`, `100.64/10`, `224/4`, `240/4`) and
 `subnets` (merged subnet list). The pool is not in `privnets`, so the private
@@ -183,7 +184,9 @@ IPIfNonMatch` (`IPOnDemand` on cores before 26.5.9):
 | 2 | built-in DNS queries (`dns-query`) | `direct`, `proxy` with `dns_route tunnel` |
 | 2a | `inboundTag: tproxy-direct` + private and the pool | `block` |
 | 2b | `inboundTag: tproxy-direct` | `direct` |
-| 3 | routes: `/etc/byway/routes/NAME.lst` | `route-NAME` |
+| 2c | devices `vpn` (by `source`) — listed FIRST | `proxy` |
+| 2d | devices `direct` (by `source`) | `direct` |
+| 3 | routes: `/etc/byway/routes/NAME.lst` | `route-NAME` (key or interface), `direct`, `block` |
 | 4 | `lists`: listed domains and `full:example.com` | `proxy` |
 | 5 | `lists`: listed subnets | `proxy` |
 | 4′ | `all` + `ru_direct 1`: `domain:ru`, `domain:su`, `domain:xn--p1ai` | `direct` |
@@ -205,6 +208,19 @@ resolver, then the address from the previous `config.json`) and puts them in
 `dns.hosts`. If a server changes its address, `byway watch` notices once an
 hour; by hand — `/etc/init.d/byway reload`.
 
+Devices (`config device` sections) are `source` rules by LAN address and sit
+before routes and lists. `mode vpn` sends outbound IPv4 TCP and UDP traffic
+to the main exit even in "By lists" mode and with the device's own DNS.
+With fail-closed enabled, this traffic is blocked while the tunnel is down.
+The device's bridge must be in the interception interface list. `mode direct`
+sends intercepted traffic straight out. The rules use IPv4 addresses, and
+IPv6 traffic follows the general routing rules.
+The device rule also overrides a `block` route: `vpn` sends a blocked domain
+into the tunnel, `direct` opens it. That is deliberate — the device mode is
+stronger than the list — and the panel hint says so.
+Sections whose addresses overlap are decided by the first rule: `vpn` comes
+before `direct`, so an overlap goes into the tunnel.
+
 `example.com` (constant `PROBE_DOMAIN`) always goes through the tunnel, so
 `byway health` can test the whole chain regardless of what the lists contain.
 
@@ -215,8 +231,10 @@ each key with a request to `https://www.google.com/generate_204` every
 have this option. Each key is first parsed and built on its own (`ob_key` in
 `uc/outbound.uc`): a refusal at either step gives
 `key skipped: REASON`, and the key stays out of the balancer. A route's key is
-checked the same way, and on refusal the route is skipped. If no auto-select
-key is usable, the build fails.
+checked the same way, and on refusal the route is skipped. A route with type
+`direct` or `block` needs no key and goes to the ready `direct`/`block` tags;
+type `interface` goes to a separate `freedom` with `sockopt.interface` (see
+`docs/interface.en.md`). If no auto-select key is usable, the build fails.
 
 ### lists and all modes
 
@@ -678,8 +696,9 @@ one. If newer: the version goes to
 `/var/run/byway-relnote`, the time it was first seen to `/etc/byway/.newver-seen`,
 and a line to syslog. Nothing is downloaded.
 
-`auto_update 1` installs what was found; without `update_check` there is
-nothing to install. All of these must hold:
+`auto_update 1` installs what was found. Turning off `update_check` stops
+new checks. Turn off `auto_update` to stop automatic installation of a
+release that was already found. All of these must hold for an install:
 
 - the clock is synchronised (the year is 2020 or later);
 - the router's local hour equals `auto_update_hour` (`04`; stock firmware runs
@@ -799,6 +818,12 @@ server=/use-application-dns.net/
   without `/domain/`) cannot be switched off from a file: dnsmasq sends part
   of the queries to them, and listed sites open only some of the time.
   `plumb on` and `byway doctor` warn about them.
+
+The files are written into the add-on directory of **every** dnsmasq
+instance, not just the first one: a second instance (its own `confdir`, often
+its own network) otherwise had its own servers, and the list domains resolved
+through it to real addresses — past the tunnel. `byway doctor` names a
+directory that did not get the file.
 
 dnsmasq reads drop-in files only at startup: a new or changed file means a
 `restart`; an unchanged file the running dnsmasq has already read means a
