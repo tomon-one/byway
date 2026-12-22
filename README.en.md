@@ -26,7 +26,7 @@ your VPN, the rest goes direct. The engine is
 >
 > | | |
 > |---|---|
-> | fully verified | Cudy WR3000S v1 (MT7981, aarch64), OpenWrt 25.12.5 and 25.12.6 |
+> | fully verified | Cudy WR3000S v1 (MT7981, aarch64), OpenWrt 25.12.5, 25.12.6 and 25.12.7 |
 > | verified on a test bench | install and removal on 22.03–25.12, with opkg and with apk; install on aarch64 and mipsel; client IPv6 traffic through SOCKS |
 > | never verified at all | IPv6 through an ISP, behaviour under load, everyday use on any CPU other than MT7981 |
 >
@@ -895,7 +895,7 @@ them.
 ## Compatibility
 
 **On real hardware:** Cudy WR3000S v1 (MediaTek MT7981, aarch64), OpenWrt
-25.12.5 and 25.12.6. Developed and used daily: about 700 domains and 300 subnets,
+25.12.5, 25.12.6 and 25.12.7. Developed and used daily: about 700 domains and 300 subnets,
 transports ws, xhttp, httpupgrade and tcp+reality. This is the only
 combination where byway is verified end to end — with a live tunnel, real
 traffic and real flash limits.
@@ -909,6 +909,7 @@ traffic and real flash limits.
 | 24.10.8 | install, engine from GitHub, with opkg; removal and `--purge` |
 | 25.12.5 | install with apk; settings import, clearing, list downloads; update from 0.3.0 and rollback |
 | 25.12.6 | install with apk; removal and `--purge` |
+| 25.12.7 | install with apk; import settings, routes and device rules |
 
 **The engine in the [OpenWrt packages](https://github.com/openwrt/packages/tree/master/net/xray-core) depends on the release:** 22.03 — 1.8.3,
 23.05 — 24.12.31, 24.10 — 25.1.30, 25.12 — 26.3.27. From GitHub any version
