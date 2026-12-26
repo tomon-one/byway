@@ -1,22 +1,17 @@
 # Keys and connection
 
-For anyone connecting their own server: whether byway can parse the link, what
-ends up in the Xray-core config, and why a key may be rejected.
+[README](../README.en.md) · [Русский](keys.md) · [Links](#link-types) · [Transports](#transports) · [Routes](#per-key-routes) · [Testing](#checking-a-key-without-touching-the-tunnel)
+
+Key formats, link parameters and connection checks in byway.
 
 ## How a key becomes a config
 
-A key is the whole link from the server: `vless://…`, `hy2://…` and so on.
-byway parses it itself, builds an Xray-core outbound from it and checks the
-result with the engine's own `xray run -test`. Either side can refuse. byway
-refuses when the link cannot be parsed, when it is unsafe, or when the engine
-is too old for this kind of key, and names the reason right away. The engine
-refuses when the built config does not suit it; byway prints the last line of
-its error and adds an explanation for the common cases.
+Paste the whole link, including the scheme, such as `vless://…` or
+`hy2://…`. byway validates the link, builds the outbound and checks it with
+`xray run -test`. If validation fails, byway reports the reason and keeps the
+active config.
 
-A rejected config never replaces the working one, so the tunnel keeps running
-on the previous config. In the panel, "Save & Apply" on the Overview tab then
-shows "Key not accepted — the previous setting is running" along with the build
-output.
+The Overview tab shows the result after you select “Save & Apply”.
 
 The name after the hash (`#Germany`) becomes the connection name and does not
 go into the config. If the link has no port, 443 is used; vmess always takes
@@ -63,22 +58,18 @@ Engines from 26.7.11 on reject vless without TLS to a public address (see
 ### VMess
 
 ```
-vmess://eyJhZGQiOiJleGFtcGxlLmNvbSIsInBvcnQiOiI0NDMiLC4uLn0=
+vmess://eyJhZGQiOiJleGFtcGxlLmNvbSIsInBvcnQiOiI0NDMiLCJpZCI6IjAwMDAwMDAwLTAwMDAtMDAwMC0wMDAwLTAwMDAwMDAwMDAwMCIsIm5ldCI6IndzIiwidGxzIjoidGxzIiwicGF0aCI6Ii92bWVzcyJ9
 ```
 
-After `vmess://` comes base64-encoded JSON. byway reads `add` and `port` (server
-address and port), `id`, `aid` (alterId, default 0; anything but a number is
-refused with "vmess aid is not a number"), `net` (transport, default tcp),
-`type` (`http` for tcp, header type for kcp; `none` means no header), `host`
-(Host header, defaults to `sni`, then to the address), `path` (default `/`), `tls` (the value
-`tls` turns TLS on), `sni` (defaults to `host`, then to the address), `scy`
-(VMess encryption: `auto`, `aes-128-gcm`, `chacha20-poly1305`; anything else,
-`none` and `zero` included, is not supported by Xray-core and becomes `auto` with a
-warning), `alpn` and `fp`. An `aid` above 0 is not supported either (AEAD only):
-byway warns that an old-style vmess server will not answer. With `net=grpc` the service name is
-taken from `path` — that is where clients put it; without `path` it is empty.
+After `vmess://` comes a base64-encoded JSON object. Set the server in
+`add` and `port` and the user ID in `id`. `net` defaults to `tcp`.
+`tls=tls` enables TLS. `sni` and `host` each fall back to the other,
+then to the server address. `path` defaults to `/`. For gRPC, `path`
+supplies the service name and defaults to empty.
 
-For other fields byway warns with the same line as for other keys.
+byway also reads `type`, `scy`, `alpn` and `fp`. Use `aid=0` for current
+servers. `scy` accepts `auto`, `aes-128-gcm` or `chacha20-poly1305`.
+Other values trigger a warning and use `auto`.
 
 ### Shadowsocks
 
@@ -119,10 +110,9 @@ http://user:pass@example.com:8080#Name
 http://example.com:8080#Name
 ```
 
-User name and password are as for SOCKS5, may be absent, and the base64 form
-is decoded too. An HTTP proxy has no transport or security: the connection is
-plain TCP. `https://` is refused — Xray-core cannot do TLS to an HTTP proxy;
-use `http://` or a custom outbound.
+Authentication is optional. Credentials can be written as `user:pass`
+or encoded in base64, as with SOCKS5. This outbound carries TCP traffic.
+For a proxy that requires different settings, use a custom Xray outbound.
 
 ### Hysteria2
 
@@ -173,12 +163,10 @@ interface is needed. It has no transport and no TLS.
 
 ### What is not supported
 
-`tuic://` and first-version `hysteria://` do not exist in Xray-core; byway
-answers "is not in Xray-core; the closest thing there is hysteria2". `https://`
-(an HTTP proxy over TLS) is not supported, and byway does not parse MASQUE or
-XDRIVE links: all of these connect through "Custom config". Shadowsocks
-plugins are not carried over (see above). Any other scheme gets
-"unknown link type".
+Xray-core has neither TUIC nor Hysteria v1. byway accepts Hysteria2 links.
+It does not parse `https://` proxy, MASQUE or XDRIVE links. Use a custom
+outbound if your engine supports the required settings. Shadowsocks
+plug-ins are skipped with a warning.
 
 ## Link parameters
 
@@ -188,7 +176,7 @@ described above.
 | parameter | what it does | if absent |
 |---|---|---|
 | `type` | transport | `tcp` |
-| `security` | `tls`, `reality`, `none` | `none` |
+| `security` | `tls`, `reality`, `none` | `tls` for Trojan, otherwise `none` |
 | `sni` | server name for TLS and Reality | `host`, else server address |
 | `fp` | TLS client fingerprint | `chrome` |
 | `alpn` | comma-separated list | — |
@@ -209,16 +197,9 @@ described above.
 | `vcn` | name to verify the certificate against | — |
 | `quicSecurity`, `key` | the quic transport, removed from the engine | — |
 
-A parameter not in this table does not reach the config, and byway warns:
-`byway does not carry link parameter "…" into the config`. This is not a
-refusal, but it is worth checking whether the server needs it.
-
-Parameter values are fully percent-decoded: `path=%2F%3Fed%3D2048` (the way
-v2rayN writes early data) goes into the config as `/?ed=2048`. A quote, a
-backslash or a control character after decoding means a refusal (except a quote and a backslash in a password,
-user name and obfs-password; see "Suspicious links"). The exception is `extra`: only `%2F %3A %2C %20 %3D %26`
-and the braces and quotes `%7B %7D %22 %5B %5D` are decoded in it. A lone `%`
-not followed by two hex digits stays `%`: the password `100%` is not damaged.
+Unsupported parameters are skipped with a warning. URL-encoded values
+are decoded, including `extra` and `fm`. For example,
+`path=%2F%3Fed%3D2048` becomes `/?ed=2048`.
 
 ## Transports
 
@@ -235,31 +216,20 @@ not followed by two hex digits stays `%`: the password `100%` is not damaged.
 Any other `type` except h2, http and quic (see below) is rejected: "transport
 … is not supported".
 
-**`extra` for xhttp.** This is the only parameter that goes into the config as
-a JSON object rather than a string. Braces and quotes are legitimate in it, so
-the quote check does not apply. Instead byway requires exactly one object: the
-value starts with `{`, ends with the matching `}`, and nothing follows. Without
-this, `extra` could close `xhttpSettings` early and rewrite neighbouring
-fields, up to the server address and the security, and `run -test` would
-accept the result. The syntax inside the object is checked by the engine.
+**`extra` in XHTTP.** Use a single JSON object up to 4096 characters.
+If it includes `path` or `mode`, those values take precedence over the link
+parameters. For version requirements, see [Engine versions](#engine-versions).
 
-**`fm` — finalmask.** A JSON object with obfuscation masks:
-`{ "tcp": […], "udp": […], "quicParams": {…} }`. It needs Xray-core 26.3.27 or
-newer — on an older engine byway refuses. The hysteria2 masks built from `obfs`
-and `mport` (salamander, udphop) are merged with the masks from `fm`; a repeated
-mask of the same type is dropped with a warning. The form is as for `extra`:
-exactly one JSON object, at most 4096 characters.
+**`fm` (finalmask).** From Xray-core 26.3.27, use a single JSON object up to
+4096 characters with `tcp`, `udp` or `quicParams`. byway combines it with
+Hysteria2 masks from `obfs` and `mport` and warns about duplicates.
 
-**kcp.** Xray-core since 26.1.31 removed the `header` and `seed` fields from
-kcp (the replacement is `finalmask`). On such an engine byway does not write
-them and warns: a server with mKCP masking will not answer. On an older engine
-the fields are written as in the link. Without these fields kcp builds on a
-recent engine too. byway also warns that
-kcp runs over UDP.
+**mKCP.** Xray-core removed `header` and `seed` in 26.1.31. On newer
+versions byway skips the old fields with a warning. To retain masking,
+use finalmask on the server and in the key.
 
-**h2/http and quic** have been removed from Xray-core entirely. byway warns,
-names the replacement (xhttp in stream-one mode) and builds the config as is,
-and a recent engine rejects it. Such a key has to be changed on the server.
+**h2/http and quic.** Recent Xray-core versions reject these transports.
+Ask for a key with a supported transport such as XHTTP.
 
 ## Security
 
@@ -337,7 +307,9 @@ cannot be parsed, the engine is treated as recent.
 
 | what | threshold | on an engine below it |
 |---|---|---|
-| xhttp transport | 1.8.24 | refused |
+| XHTTP, `packet-up` or default | 1.8.24 | refused |
+| XHTTP, `stream-up` and `extra` | 24.11.11 | refused |
+| XHTTP, `stream-one` | 24.11.30 | refused |
 | ws transport | 1.8.24 | Host in the old form |
 | httpupgrade transport | 1.8.24 | warning |
 | VLESS encryption | 25.8.29 | refused |
@@ -346,8 +318,9 @@ cannot be parsed, the engine is treated as recent.
 | `pcs`, `pinSHA256`, `vcn` | 26.3.27 | refused |
 | `allowInsecure`, `insecure` | 26.3.27 | refused without `allow_insecure 1`, written with it; from this version refused without `pcs`/`vcn` |
 | `obfs=salamander` | 26.7.11 | refused |
+| Hysteria2 port hopping | 26.9.30 | main port only, with a warning |
 | vless, trojan without TLS to a public address | 26.7.11 | byway refuses without `allow_insecure 1`; from this version the engine refuses |
-| kcp `header`, `seed` | 26.1.31 | not written, warning (the replacement is finalmask) |
+| kcp `header`, `seed` | 26.1.31 | kept on older versions, skipped on newer versions |
 | h2/http, quic | removed | the engine refuses |
 
 When it refuses, byway names the installed version. For VLESS encryption,
@@ -355,27 +328,27 @@ hysteria2, `fm` (finalmask), salamander and pcs/vcn it also prints the update
 command, `byway core tested`; for xhttp it suggests updating Xray-core or using
 a ws key.
 
+**XHTTP with Xray 24.12.31 on the server.** If the server logs
+`invalid x_padding length:0` with a newer client, update the server or ask
+your provider for a compatible key. Xray 26.11.9 sends
+`x_padding` in the `Referer` header by default. Server version 24.12.31
+expects it in the request URL. To use the older server, add these fields to
+`extra`:
+
+```json
+{"xPaddingObfsMode": true, "xPaddingPlacement": "query", "xPaddingKey": "x_padding"}
+```
+
+Keep the other fields and URL-encode the whole object. Changing only the
+transport mode to `packet-up` leaves the padding location unchanged.
+
 ## Suspicious links
 
-Values from the link go into the config inside JSON strings without escaping.
-Keys often come from subscriptions and third-party channels that cannot be
-trusted. A quote inside a value would close the string and append foreign
-fields to the config: turn off certificate checks, for example, or swap the
-server address.
-
-So after parsing, byway checks every value that goes into the config and
-refuses if it contains a quote `"`, a backslash `\` or a control character
-(newline, tab). Control characters are caught separately: `%0A` becomes a real
-newline, and some format checks look only at the first line. The refusal names
-the field. An honest link never contains these characters.
-The exception is the password, user name and obfs-password: they are escaped for
-JSON, and a quote and a backslash are legitimate in them; a control character is
-rejected everywhere.
-
-Fields that go into the config without quotes, or have a fixed format, are
-matched against a pattern: the port (1–65535), the vmess `aid`, wireguard keys
-and numbers, the certificate fingerprint, `vcn`. `extra` is checked as a single
-JSON object.
+byway checks the server address, port and other fields before writing the
+config. It rejects control characters in link values and checks the format
+of structured fields, such as WireGuard keys and certificate pins.
+Passwords and usernames may contain quotes and backslashes. For `extra`
+and `fm`, use one JSON object per field.
 
 ## Multiplexing
 
@@ -384,15 +357,8 @@ number of streams per connection is the "Mux" setting on the Network tab
 (`mux_concurrency`). It ships as 8; `0` turns it off. Values from 0 to 999 are
 accepted; an empty value means 0, an invalid one also means 0, with a warning.
 
-Mux is used only for vless and vmess on tcp/raw, ws, httpupgrade and kcp. It is
-not used for trojan, shadowsocks and socks: mux is an Xray extension, and a
-server that is not Xray drops such connections; nor for hysteria2 (its own QUIC
-streams) or wireguard (it has no stream). For vless and vmess it is not used
-with a `flow` (Vision splits the stream itself) or on xhttp (its own xmux) or
-grpc (its own multiMode); byway reports this during the build. A second layer on
-top of a transport's own multiplexing only gets in the way: xhttp with mux
-pushed all traffic into one connection and got slower. Mux is not added to a
-custom config.
+byway applies mux only to VLESS and VMess over TCP/raw, WebSocket,
+HTTPUpgrade and mKCP. byway skips mux for keys with `flow`, XHTTP or gRPC. Set mux manually in a custom outbound if needed.
 
 ## Several keys
 
@@ -406,101 +372,73 @@ The method is the "Connection method" field on the Overview tab (`conn_mode`).
 | Several, automatic | `urltest` | every key in the "Keys" list (`node_urls`) |
 | Custom config | `outbound` | the JSON object in "Outbound config" (`outbound_json`) |
 
-The key (`node_url`, `node_urls`), the subscription address (`sub_url`) and the
-custom config (`outbound_json`) are kept apart from the other settings, in
-`/etc/config/byway_key` with mode 600: `uci get byway_key.main.node_url`. Panel
-access to them is a separate group, `luci-app-byway-key`: an rpcd user with
-only the `luci-app-byway` group manages lists and settings but neither sees nor
-changes the key in `byway_key`, and exports and imports without it. Caveat:
-while `byway_key` is empty (no key set yet), such a user can write
-`byway.main.node_url`/`node_urls`, and byway moves it in as the active key. So
-settings rights also give the key until one is set; after the first key such a
-write is refused, byway says so and removes it. byway moves old values
-from `/etc/config/byway` itself on the first command; a key written there over
-one that is already set is not accepted — byway says so and removes it. To
-change the key, use `byway key` or the panel.
+Keys, subscription URLs and custom JSON are stored in `/etc/config/byway_key`
+with permissions `0600`. In LuCI, access to these settings requires
+`luci-app-byway-key`. Without it, imports and exports omit the key.
 
-**Subscription.** The address is an `https://` URL where the service
-publishes its list of keys, usually as base64. "Load the list of keys"
-downloads it, and the panel decodes it and shows the keys. Types byway cannot
-handle (`ssr`, `hysteria`, `tuic`, `warp`) are listed but cannot be picked;
-lines with other schemes are not listed at all. All usable keys go into the
-"Keys" list, so switching to "Several, …" later needs no second download. The
-download goes through byway's local proxy inbound and, if that fails,
-directly; an address pointing at the router itself or into a private network
-is refused, and so is an address with `[…]` (IPv6). The response may be up to
-4 MB, with at most three redirects, each checked before the request (not into
-the local network, and only to `https://`). Every key is parsed the way a key
-typed by hand is: bad ones are skipped with a warning, the rest go into the
-list. A subscription over `http://` is not
-accepted: "a subscription
-over http:// is not accepted: anyone on the path can replace the keys in it —
-https:// is needed". byway does not refresh the subscription on its own: the
-list is taken when the button is pressed. In the console, `byway sub ADDRESS`
-prints the keys line by line; it decodes the subscription's base64 itself.
+byway migrates older values from `/etc/config/byway` to empty fields in
+`byway_key`. This also applies to an initial value written through LuCI
+without key access. If the destination field already has a value, byway
+warns about conflicting writes and removes them from the old config.
+Change saved keys with `byway key` or in LuCI.
 
-**Several, manual.** Only the active key is in use; switching is done in the
-panel. The other keys in the list do not go into the config unless a route
-uses them.
+**Subscription.** Enter the provider's `https://` URL and select “Load the
+list of keys”. byway keeps all supported, valid links, including from
+base64 subscriptions. If none are valid, the old list is retained.
+The list can also be reused in either several-key mode. Loading is manual.
 
-**Several, automatic.** Each key becomes its own outbound (`proxy-0`,
-`proxy-1`, …). The engine's [`observatory`](https://xtls.github.io/en/config/observatory.html) checks each one with a request to
-`https://www.google.com/generate_204`, and a balancer with the [`leastPing`](https://xtls.github.io/en/config/routing.html)
-strategy sends traffic through the key with the lowest latency. The interval
-is "Key check interval" on the Advanced tab (`probe_interval`), `3m` by
-default; the format is a number followed by `s`, `m` or `h`. A key that byway
-refuses while parsing it or while building the transport and security
-(allowInsecure without a fingerprint, hysteria2 or pcs on an old engine, xhttp
-on a 1.x engine) is skipped with the warning "key skipped: reason", and the
-rest go into the config. A key that only the engine rejects (for example vless
-without TLS to a public address) is skipped the same way: "key N was rejected
-by the core -- skipped: …", and the build repeats without it while at least one key remains.
-If no key is usable, the build fails and the previous config keeps running.
+byway tries its local proxy first and then connects directly. It accepts
+up to 4 MB and three redirects, all to HTTPS. Addresses pointing to
+private networks, the router itself, or IPv6 literals are refused.
+`byway sub ADDRESS` prints the decoded list in the console.
 
-**Custom config.** For what byway cannot parse from a link: `https://` proxies,
-MASQUE, XDRIVE, non-standard settings. The field takes a whole Xray-core
-outbound object: `protocol`, `settings`, and `streamSettings` if needed. byway
-replaces the `tag` field with `"tag": "proxy"`, so your own `tag` in the object
-breaks nothing. The name
-shown in the "Connection" line is the "Connection name" field.
+**Several, manual.** Select the active key in LuCI or use `byway key use N`.
+Other keys can still be assigned to routes.
 
-Nothing else is added to a custom config:
+**Several, automatic.** Xray's
+[`observatory`](https://xtls.github.io/en/config/observatory.html) probes all
+usable keys at `https://www.google.com/generate_204`.
+[`leastPing`](https://xtls.github.io/en/config/routing.html) uses the key
+with the lowest recorded latency. “Key check interval” (`probe_interval`)
+on the Advanced tab defaults to `3m`. Allowed units are `s`, `m` and `h`.
+byway warns and skips keys rejected during parsing or by Xray. If all
+keys fail, the previous config stays active.
 
-- The socket mark. byway adds `streamSettings.sockopt.mark` to all of its own
-  outbounds when "VPN for programs on the router" is on (Network tab, on by
-  default). The mark keeps the engine's own connections out of interception.
-  In a custom config, write it yourself: `"sockopt": { "mark": 4194304 }`
-  inside `streamSettings`. 4194304 is `0x400000`, the default `self_mark`.
-- Multiplexing. If you want mux, put it in the object.
-- Excluding the server address. In "everything through the VPN" mode the
-  server address from a link bypasses the tunnel, otherwise the tunnel would
-  loop into itself. From a custom config byway takes the address in `settings`
-  (address, vnext, servers, peers.endpoint) and lets it bypass the tunnel; if it
-  finds none, it warns that the server address must not end up in the lists.
+**Custom config.** Use this for settings that byway cannot express with a
+link, such as a proxy that needs a TLS connection. Plain HTTP proxies
+accept `http://` links. Paste one Xray outbound object with
+`protocol`, `settings` and, where needed, `streamSettings`. byway sets
+`tag` to `proxy`. Set the display name in “Connection name”.
+
+Use the format accepted by your installed Xray-core. If it reports that
+`vnext` or `servers` has been removed, [convert the custom
+outbound](engine.en.md#the-config-stopped-building-after-an-engine-update).
+
+When “VPN for programs on the router” is enabled, set the outbound socket
+mark in the custom config. Add `"sockopt": { "mark": 4194304 }` inside
+`streamSettings`, or use your configured `self_mark` if it differs.
+In “Everything through the VPN” mode, byway reads server addresses from
+`settings.address`, `vnext`, `servers` and `peers[].endpoint` to exempt
+them from interception. If it cannot find the address, keep it out of
+the tunnel lists.
 
 ## Per-key routes
 
-A route is a separate list of domains and subnets that goes through its own key
-instead of the main one. Lists tab, "Per-key routes" block, "Add a route"
-button.
+A route sets the outbound for a separate list of domains and subnets.
+On the Lists tab, select “Add a route” and choose a key, a network
+interface, direct access or blocking.
 
-The route name uses Latin letters, digits, `_` and `-`; it is also the file
-name `/etc/byway/routes/NAME.lst`. The key is picked by the name after the
-hash, so it has to be in the "Keys" list (`node_urls`) and have a name. The
-"Keys" list is visible in the "Several, …" modes, and loading a subscription
-fills it. The file holds domains and IPv4 subnets mixed, one per line, in the
-same forms as the main lists (`full:`, `keyword:`, `regexp:`).
+Route names use Latin letters, digits, `_` and `-`. The list lives in
+`/etc/byway/routes/NAME.lst`, with one entry per line. It uses the same
+formats as the main lists, including `full:`, `keyword:` and `regexp:`.
 
-Route rules come before the general ones: a domain that is in both goes
-through the route's key. The route's key follows the same parsing, transport
-and multiplexing rules as the main one. A route is skipped with a warning if
-its list is empty, if none of the added keys has that name, or if its key is
-refused while parsing or building (`route "…": the key does not parse,
-skipping`); the rest of the build carries on.
+For a key-based route, enter the name after `#` from the “Keys” list
+(`node_urls`). If the list is empty, byway looks at the current key
+(`node_url`). When several keys share a name, byway uses the first match.
 
-A route is switched off without deleting it with the "Enabled" flag in the
-table or `uci set byway.NAME.enabled=0`. A disabled route is skipped without a
-warning.
+Route rules take precedence over the main lists. byway skips a route with
+a warning if its list is empty or its key is missing or fails validation.
+To disable a route, clear “Enabled” or run `uci set byway.NAME.enabled=0`.
 
 In the console a route is a UCI section of type `route`:
 
@@ -515,43 +453,29 @@ byway gen && /etc/init.d/byway restart
 
 ## Checking a key without touching the tunnel
 
-Both commands work on a separate config in a temporary file and leave the
-running tunnel alone. Without an argument they take the key from the settings:
-in "Several, automatic" mode all keys (as with `--all`), otherwise `node_url`. Parser warnings are printed above the result line.
+These commands use a temporary config and leave the running tunnel in
+place. Without a link, they use the active key or custom outbound. In automatic
+mode, `byway probe` without a link checks all keys.
 
-**`byway check LINK`** parses the link and runs `xray run -test` on the built
-outbound. It makes no network connections.
+**`byway check 'LINK'`** validates the link and runs `xray run -test`
+without making a network request. It prints the transport, security,
+address and verdict. If Xray rejects the config, it prints the last error
+line. The exit code is 0 for success or 1 for failure.
 
 ```
   xhttp        tls        example.com:443  ACCEPTED
 ```
 
-Transport, security, address and the verdict. If the engine refuses:
-`REJECTED`, the last line of its error and, where known, an explanation. The
-exit code is 0 or 1. In "Custom config" mode, `byway check` without an
-argument checks the object from "Outbound config". The "Enter a key" item in
-`byway menu` ("VPN connection") runs this check before saving the key and
-switches the connection method to "One key".
-
-**`byway probe LINK`** makes one real connection through the server. byway
-starts a separate engine with this key and a SOCKS inbound on
-`127.0.0.1:15080`, waits 3 seconds and fetches `https://api.ipify.org` through
-it (up to 15 seconds).
+**`byway probe 'LINK'`** starts a separate Xray process with a SOCKS
+listener at `127.0.0.1:15080` and makes a request to
+`https://api.ipify.org`. An HTTP response confirms that a request went
+through the server. The result shows the response body (normally the exit IP from ipify)
+and the request duration. Set `PROBE_PORT` or `PROBE_URL` to change the
+port or target.
 
 ```
   xhttp/tls    example.com:443        WORKS     exit 203.0.113.7      0.843210 s
 ```
 
-On the right: the address the server uses to reach the internet, and the
-request time. Any HTTP response, 302 or 403 included, means the server carried
-the connection. No response gives `DOES NOT WORK (code …)` and up to two error
-lines from the engine log. If the engine rejected the config, the output says
-so and gives the reason. The port and the test URL can be changed with the
-`PROBE_PORT` and `PROBE_URL` variables. Without an argument `byway probe`
-takes the object from "Outbound config" in "Custom config" mode, all keys in
-"Several, automatic" mode (as with `--all`), otherwise `node_url`.
-
-**`byway probe --all`** checks every key in the "Keys" list (`node_urls`) in
-turn: a `key N NAME` line before each, and `N of M work` at the end. This is
-how to find a dead key in "Several, automatic" mode, where `node_url` is not in
-use.
+**`byway probe --all`** checks every saved key (`node_urls`) in order
+and prints how many worked.

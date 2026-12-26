@@ -57,7 +57,7 @@ function g_tp_sane(p, lp) {
 // мерка у сборки и у правил nft (plumb.uc).
 function g_direct_port(tp, lp) {
 	let p = int(tp) + 2;
-	if (p == int(lp)) p++;
+	while (p == int(lp) || p == 53) p++;
 	if (p > 65535) p = int(tp) - 2;
 	if (p == int(lp)) p--;
 	return '' + p;
@@ -94,7 +94,7 @@ function g_pool_sane(p, quiet) {
 	let lo = ((int(o[0]) << 24) | (int(o[1]) << 16) | (int(o[2]) << 8) | int(o[3])) & ~(sz - 1), hi = lo + sz - 1;
 	for (let r in [ [ '0.0.0.0', 8 ], [ '10.0.0.0', 8 ], [ '100.64.0.0', 10 ], [ '127.0.0.0', 8 ], [ '169.254.0.0', 16 ],
 	                [ '172.16.0.0', 12 ], [ '192.168.0.0', 16 ], [ '224.0.0.0', 3 ] ]) {
-		let q = split(r[0], '.'), rs = (int(q[0]) << 24) | (int(q[1]) << 16), re = rs + (1 << (32 - r[1])) - 1;
+		let q = split(r[0], '.'), rs = (int(q[0]) << 24) | (int(q[1]) << 16) | (int(q[2]) << 8) | int(q[3]), re = rs + (1 << (32 - r[1])) - 1;
 		if (lo <= re && hi >= rs) {
 			if (!quiet) warnf('пул %s задевает приватный или зарезервированный %s/%s -- он мёртв: цепочка nft отсекает такие адреса первым же правилом', p, r[0], r[1]);
 			return false;
@@ -105,7 +105,7 @@ function g_pool_sane(p, quiet) {
 	for (let r in [ [ '10.0.0.0', 8 ], [ '100.64.0.0', 10 ], [ '172.16.0.0', 12 ],
 	                [ '192.168.0.0', 16 ], [ '198.18.0.0', 15 ], [ '198.51.100.0', 24 ],
 	                [ '203.0.113.0', 24 ], [ '240.0.0.0', 4 ] ]) {
-		let q = split(r[0], '.'), rs = (int(q[0]) << 24) | (int(q[1]) << 16), re = rs + (1 << (32 - r[1])) - 1;
+		let q = split(r[0], '.'), rs = (int(q[0]) << 24) | (int(q[1]) << 16) | (int(q[2]) << 8) | int(q[3]), re = rs + (1 << (32 - r[1])) - 1;
 		if (lo >= rs && hi <= re) return true;
 	}
 	if (!quiet) warnf('пул %s вне непубличных диапазонов (10/8, 100.64/10, 172.16/12, 192.168/16, 198.18/15, 240/4) — он завернул бы в движок настоящий трафик к этим адресам', p);
@@ -572,13 +572,10 @@ function g_config() {
 			                domains: map(hn, (h) => 'full:' + h), skipFallback: true });
 	}
 	// Проба -- и в fakedns: без fakeip клиент ушёл бы мимо перехвата.
-	// Домены направлений (route_skip) в fakedns НЕ попадают: движку нужно
-	// настоящее имя, чтобы уйти в свой интерфейс или напрямую; с подставным
-	// адресом туда уходил 198.18.x (аудит 0.4.3, В1). Клиент такой домен
-	// получает настоящим адресом, перехват его всё равно берёт по правилу
-	// tproxy, а имя восстанавливает sniffing (tls/http/quic).
+	// Направления тоже требуют FakeDNS: в режиме списков реальный IP
+	// может пройти мимо tproxy. Исключаем их только из общего правила VPN.
 	push(servers, { address: 'fakedns', skipFallback: true,
-	                domains: [ { __bw_list: G.merged, pfx: 'domain:', skip: G.route_skip }, 'full:' + G.probe ] });
+	                domains: [ { __bw_list: G.merged, pfx: 'domain:' }, 'full:' + G.probe ] });
 	let dns = {};
 	if (G.dns_hosts) dns.hosts = G.dns_hosts;
 	dns.servers = servers;

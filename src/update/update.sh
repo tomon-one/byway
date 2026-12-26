@@ -29,14 +29,14 @@ update_env() {
 # Идёт установка (метка byway-update.inst) -- каталог не трогаем: установщик
 # с игнором сигналов доводит её из него сам.
 cmd_update() {
-    trap '[ -f /var/run/byway-update.inst ] || { _ud=$(cat /var/run/byway-update.dir 2>/dev/null); [ -n "$_ud" ] && rm -rf "$_ud"; rm -f /var/run/byway-update.dir; }; exit 130' INT
-    trap '[ -f /var/run/byway-update.inst ] || { _ud=$(cat /var/run/byway-update.dir 2>/dev/null); [ -n "$_ud" ] && rm -rf "$_ud"; rm -f /var/run/byway-update.dir; }; exit 143' TERM
     # Одно обновление за раз: консоль, панель и ночное шли разом, и копия для
     # отката получала уже новую версию (Ф9, п2-2). Замок берёт и --check: он
     # пишет те же метки, что ночная проверка, и поверх установки мог съесть
     # её ночь (аудит 0.4.3).
     take_lock /var/run/byway-update.lock "$(_t 'обновление')" || die "обновление уже идёт"
     trap 'rm -rf /var/run/byway-update.lock 2>/dev/null; true' EXIT
+    trap '[ -f /var/run/byway-update.inst ] || { _ud=$(cat /var/run/byway-update.dir 2>/dev/null); [ -n "$_ud" ] && rm -rf "$_ud"; rm -f /var/run/byway-update.dir; }; exit 130' INT
+    trap '[ -f /var/run/byway-update.inst ] || { _ud=$(cat /var/run/byway-update.dir 2>/dev/null); [ -n "$_ud" ] && rm -rf "$_ud"; rm -f /var/run/byway-update.dir; }; exit 143' TERM
     _urc=0
     update_env bw_uc update "$@" || _urc=$?
     trap - INT TERM

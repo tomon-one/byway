@@ -22,7 +22,7 @@ cmd_plumb() {
     # только после конца подъёма.
     _ppid=""
     trap 'rm -rf "$_plock" 2>/dev/null; true' EXIT
-    trap '[ -n "$_ppid" ] && kill "$_ppid" 2>/dev/null; rm -rf "$_plock" 2>/dev/null; exit 143' INT TERM
+    trap '[ -n "$_ppid" ] && kill "$_ppid" 2>/dev/null; exit 143' INT TERM
     # Снятие доводится до конца: обрыв ssh или Ctrl+C посередине оставлял
     # dnsmasq на движке без таблицы, а метка «сняли руками» запирала сторожа
     # (Ф9, п2-21). Игнор сигнала наследует и ucode.
@@ -37,7 +37,6 @@ cmd_plumb() {
     _prc=0
     wait "$_ppid" || _prc=$?
     _ppid=""
-    rm -rf "$_plock" 2>/dev/null || true
     return "$_prc"
 }
 

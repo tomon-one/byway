@@ -5,14 +5,14 @@ body:
   - type: markdown
     attributes:
       value: |
-        ⚠️ **Не вставляйте ключ VPN** (`vless://…` и прочие ссылки) — issue виден всем. Уязвимость — не сюда, а по [SECURITY.md](https://github.com/tomon-one/byway/blob/main/SECURITY.md).
-        ⚠️ **Do not paste your VPN key** (`vless://…` or any other link) — issues are public. Vulnerabilities go through [SECURITY.md](https://github.com/tomon-one/byway/blob/main/SECURITY.md), not here.
+        ⚠️ **Не вставляйте ключ VPN** (`vless://…` и прочие ссылки) — issue виден всем. Уязвимость — не сюда, а по [SECURITY.md](https://github.com/tomon-one/byway/blob/main/.github/SECURITY.md).
+        ⚠️ **Do not paste your VPN key** (`vless://…` or any other link) — issues are public. Vulnerabilities go through [SECURITY.md](https://github.com/tomon-one/byway/blob/main/.github/SECURITY.md), not here.
   - type: input
     id: version
     attributes:
       label: Версия byway / byway version
       description: "`byway version`"
-      placeholder: byway 0.4.3
+      placeholder: byway 0.4.4
     validations:
       required: true
   - type: input

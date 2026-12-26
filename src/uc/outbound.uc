@@ -106,6 +106,13 @@ function ob_transport(N) {
 		if (xv < 10824)
 			ob_dief('движку %s транспорт xhttp неизвестен (нужен Xray-core 1.8.24 или новее) — обновить: byway core tested, либо взять ключ на ws', ob_xrayv(12));
 		let x = { path: N.PATH, host: N.WSHOST };
+		// Ранний SplitHTTP поддерживает только загрузку отдельными POST.
+		// Незнакомые mode и extra старые ядра принимают, но игнорируют.
+		if (xv < 241111) {
+			if ((N.MODE != '' && N.MODE != 'auto' && N.MODE != 'packet-up') || N.EXTRA != '')
+				ob_die('Для выбранного режима XHTTP или параметра extra нужен Xray-core 24.11.11 или новее.');
+			if (xv < 241031) return { network: 'splithttp', splithttpSettings: x };
+		}
 		if (N.MODE != '') x.mode = N.MODE;
 		// extra -- один объект (json_obj_ok в разборе); не JSON вовсе --
 		// отказ здесь, прежде отвергал движок.
@@ -138,6 +145,8 @@ function ob_transport(N) {
 			if (type(e.mode) == 'string' && e.mode !== '') x.mode = e.mode;
 			x.extra = e;
 		}
+		if (xv < 241130 && x.mode == 'stream-one')
+			ob_die('Для режима XHTTP stream-one нужен Xray-core 24.11.30 или новее.');
 		return { network: 'xhttp', xhttpSettings: x };
 	}
 	if (t == 'hysteria') {
@@ -255,11 +264,13 @@ function ob_finalmask(N, st) {
 
 // Протокол и settings.
 function ob_outbound(N) {
-	let p = N.PROTO, port = int(N.PORT);
+	// Xray 26.12.22 больше не принимает vnext и servers.
+	let p = N.PROTO, port = int(N.PORT), flat = ob_xver() >= 261222;
+	let srv = { address: N.HOST, port: port };
 	if (p == 'vless') {
 		let usr = { id: N.UUID, encryption: N.ENC || 'none' };
 		if (N.FLOW != '') usr.flow = N.FLOW;
-		return { protocol: 'vless', settings: { vnext: [ { address: N.HOST, port: port, users: [ usr ] } ] } };
+		return { protocol: p, settings: flat ? { ...srv, ...usr } : { vnext: [ { ...srv, users: [ usr ] } ] } };
 	}
 	if (p == 'hysteria')
 		return { protocol: 'hysteria', settings: { version: 2, address: N.HOST, port: port } };
@@ -276,25 +287,24 @@ function ob_outbound(N) {
 		if (N.WGRES != '') { s.reserved = []; for (let x in split(N.WGRES, ',')) push(s.reserved, int(x)); }
 		return { protocol: 'wireguard', settings: s };
 	}
-	if (p == 'vmess')
-		return { protocol: 'vmess', settings: { vnext: [ { address: N.HOST, port: port,
-			users: [ { id: N.UUID, alterId: int(N.AID || '0'), security: N.METHOD || 'auto' } ] } ] } };
-	if (p == 'trojan')
-		return { protocol: 'trojan', settings: { servers: [ { address: N.HOST, port: port, password: N.PASS } ] } };
-	if (p == 'shadowsocks')
-		return { protocol: 'shadowsocks', settings: { servers: [ { address: N.HOST, port: port,
-			method: N.METHOD, password: N.PASS } ] } };
-	if (p == 'socks') {
-		let srv = { address: N.HOST, port: port };
-		if (N.USER != '') srv.users = [ { user: N.USER, pass: N.PASS } ];
-		return { protocol: 'socks', settings: { servers: [ srv ] } };
+	if (p == 'vmess') {
+		let usr = { id: N.UUID, security: N.METHOD || 'auto' };
+		if (!flat) usr.alterId = int(N.AID || '0');
+		return { protocol: p, settings: flat ? { ...srv, ...usr } : { vnext: [ { ...srv, users: [ usr ] } ] } };
 	}
-	if (p == 'http') {
-		let srv = { address: N.HOST, port: port };
-		if (N.USER != '') srv.users = [ { user: N.USER, pass: N.PASS } ];
-		return { protocol: 'http', settings: { servers: [ srv ] } };
+	if (p == 'trojan' || p == 'shadowsocks') {
+		srv.password = N.PASS;
+		if (p == 'shadowsocks') srv.method = N.METHOD;
+	} else if (p == 'socks' || p == 'http') {
+		if (N.USER != '') {
+			let auth = { user: N.USER, pass: N.PASS };
+			if (flat) srv = { ...srv, ...auth };
+			else srv.users = [ auth ];
+		}
+	} else {
+		ob_dief('протокол %s не собран', p);
 	}
-	ob_dief('протокол %s не собран', p);
+	return { protocol: p, settings: flat ? srv : { servers: [ srv ] } };
 }
 
 // Свой конфиг (conn_mode outbound): один объект JSON, тег -- наш.
@@ -380,7 +390,7 @@ function ob_key(url, tag, prev_sni, prev_wshost) {
 		if (N.FLOW != '')
 			ob_warnf('mux отключён: он не сочетается с flow=%s (Vision делит поток сам)', N.FLOW);
 		else if (N.TYPE == 'xhttp' || N.TYPE == 'grpc' || N.TYPE == 'hysteria')
-			ob_warnf('mux отключён: у транспорта %s своё мультиплексирование, второй слой поверх только вредит', N.TYPE);
+			ob_warnf('Для транспорта %s byway отключил настройку Mux. Транспорт сам объединяет соединения.', N.TYPE);
 		else
 			mux = { enabled: true, concurrency: int(mc) };
 	}

@@ -39,7 +39,7 @@ function en_mips_nofpu() {
 // Имя файла выпуска под эту машину -- та же функция в install.sh, править
 // парой. DISTRIB_ARCH первым: uname -m на MIPS не различает порядок байтов.
 function en_asset() {
-	let m = match(fs.readfile('/etc/openwrt_release') ?? '', /\nDISTRIB_ARCH='([^']*)'/), a = m ? m[1] : '';
+	let m = match(fs.readfile('/etc/openwrt_release') ?? '', /(^|\n)DISTRIB_ARCH='([^']*)'/), a = m ? m[2] : '';
 	for (let p in [ [ 'aarch64', 'linux-arm64-v8a' ], [ 'mipsel_', 'linux-mips32le' ], [ 'mips64el_', 'linux-mips64le' ],
 	                [ 'mips64_', 'linux-mips64' ], [ 'mips_', 'linux-mips32' ], [ 'x86_64', 'linux-64' ],
 	                [ 'i386', 'linux-32' ], [ 'i486', 'linux-32' ], [ 'i686', 'linux-32' ], [ 'riscv64', 'linux-riscv64' ] ])
@@ -59,8 +59,7 @@ function en_ver(p) {
 	return replace(w[1] ?? '', /[^0-9.]/g, '');
 }
 
-// Номер выпуска XTLS: stable -- releases/latest, any -- самый свежий. У XTLS
-// предвыпуском помечено всё новее 26.3.27, и «latest» отдаёт мартовский.
+// stable пропускает предвыпуски, any включает их.
 function en_top(kind) {
 	let url = kind == 'stable' ? 'https://api.github.com/repos/XTLS/Xray-core/releases/latest'
 	                          : 'https://api.github.com/repos/XTLS/Xray-core/releases?per_page=1';

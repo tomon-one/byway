@@ -32,6 +32,19 @@ function up_nonet() {
 function up_tmpdir(pfx) { return trim(run([ 'mktemp', '-d', '/tmp/' + pfx + '.XXXXXX' ]).out); }
 function up_rmrf(d) { if (d) run([ 'rm', '-rf', d ]); }
 
+// Только для подписанного выпуска. Проверка номера и подписи общая для всех источников.
+function up_download(num, file, path, timeout, url, nov) {
+	let args = [ '--max-time', timeout, '-o', path ];
+	if (nt_get([ ...args, url ]) == 0) return true;
+	if (nov || getenv('NO_MIRROR') == '1' || getenv('BYWAY_NO_VERIFY') == '1') return false;
+	for (let host in [ 'dl.getbyway.ru', 'cf.getbyway.ru' ]) {
+		print(host, ' — ', file, '\n');
+		let mirror = 'https://' + host + '/byway/releases/v' + num + '/' + file;
+		if (run([ 'curl', '-fsSL', ...args, mirror ]).code == 0) return true;
+	}
+	return false;
+}
+
 // Подпись выпуска (с 0.3.0): SHA256SUMS -- суммы всех файлов архива тега -- и
 // его подпись лежат вложениями выпуска, ключ -- BW_PUBKEY. Список -- в
 // dir/SHA256SUMS. 0 -- сошлась; 1 -- проверить нечем (нет usign, подпись не
@@ -42,8 +55,8 @@ function up_rel_sums(num, dir) {
 		return 1;
 	}
 	let rel = 'https://github.com/' + getenv('BW_REPO') + '/releases/download/v' + num;
-	if (nt_get([ '--max-time', '30', '-o', dir + '/SHA256SUMS', rel + '/SHA256SUMS' ]) != 0 ||
-	    nt_get([ '--max-time', '30', '-o', dir + '/SHA256SUMS.sig', rel + '/SHA256SUMS.sig' ]) != 0) {
+	if (!up_download(num, 'SHA256SUMS', dir + '/SHA256SUMS', '30', rel + '/SHA256SUMS', false) ||
+	    !up_download(num, 'SHA256SUMS.sig', dir + '/SHA256SUMS.sig', '30', rel + '/SHA256SUMS.sig', false)) {
 		warnf('у выпуска %s нет подписи (SHA256SUMS.sig) либо она не скачалась', num);
 		return 1;
 	}
@@ -464,8 +477,8 @@ function cmd_update(...args) {
 	fs.writefile(UP_DIRF, UP_DIR);
 	let d = UP_DIR;
 	up_step(++st, total, _t('загрузка'));
-	if (nt_get([ '--max-time', '120', '-o', d + '/p.tar.gz',
-	             'https://github.com/' + getenv('BW_REPO') + '/archive/refs/tags/v' + nw + '.tar.gz' ]) != 0) {
+	if (!up_download(nw, 'byway-' + nw + '.tar.gz', d + '/p.tar.gz', '120',
+	             'https://github.com/' + getenv('BW_REPO') + '/archive/refs/tags/v' + nw + '.tar.gz', nov)) {
 		// Причину -- вслух: при тишине на 443 byway молчал минуты и говорил
 		// только «не скачалось» (Ф9, п2-17).
 		up_nonet();

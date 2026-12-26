@@ -250,13 +250,19 @@ return baseclass.extend({
 	   секунды, установка -- минуты: напрямую она обрывалась бы посередине. */
 	job: function (args, box) {
 		var self = this;
-		self.say(box, _('запуск…'));
-		return self.jobRun(args, function (out) {
-			self.say(box, out.trim() || _('запуск…'));
-		}).then(function (r) {
+		var started = Date.now();
+		var progress = function (out) {
+			var elapsed = Math.floor((Date.now() - started) / 1000);
+			self.say(box, (out.trim() || _('запуск…')) + '\n' +
+				_('Выполняется · %d с').format(elapsed));
+		};
+		progress('');
+		return self.jobRun(args, progress).then(function (r) {
 			/* Отказ без отказа на запуске (роутер перестал отвечать) -- тоже
 			   итогом: блок оставался на «запуск…» (Ф9, п4-75, прогон 5). */
-			if (r.start || r.code !== 0) self.say(box, (r.out || '').trim() || _('не получилось'));
+			self.say(box, (r.out || '').trim() || (r.code === 0 ? _('Готово') : _('не получилось')));
+		}).catch(function () {
+			self.say(box, _('Роутер не отвечает на запросы панели — ход задачи не виден. Обновите страницу позже.'));
 		});
 	},
 
@@ -326,6 +332,20 @@ return baseclass.extend({
 
 	/* Сборка и её итог. Строка ожидания замка -- не предупреждение: это
 	   reload службы ещё собирает тот же конфиг. */
+	applyNotice: function (out) {
+		var warnings = this.plain(out).split('\n').filter(function (line) {
+			return /^\s*\[!\]/.test(line) && !/ -- (ожидание|waiting)\s*$/.test(line);
+		});
+		if (!warnings.length)
+			return ui.addNotification(null, E('p', {}, _('Применено')), 'info');
+		ui.addNotification(null, [
+			E('p', {}, _('Настройки применены с предупреждениями')),
+			E('ul', {}, warnings.map(function (line) {
+				return E('li', {}, [ line.replace(/^\s*\[!\]\s*/, '') ]);
+			}))
+		], 'warning');
+	},
+
 	genReport: function (failText) {
 		var self = this;
 		return self.jobRun([ 'gen' ]).then(function (r) {
@@ -337,19 +357,7 @@ return baseclass.extend({
 				], 'error');
 				return;
 			}
-			/* Успешный gen тоже бывает не молчаливым: он предупреждает
-			   о пересечении с zapret, о подозрительно широкой подсети, о
-			   выключенном mux. */
-			var warns = out.split('\n').filter(function (l) {
-				return /\[!\]/.test(l) && !/ -- (ожидание|waiting)\s*$/.test(l);
-			}).join('\n');
-			if (warns.trim())
-				ui.addNotification(null, [
-					E('p', {}, _('Применено, но byway есть что сказать:')),
-					self.pretty(warns.trim())
-				], 'warning');
-			else
-				ui.addNotification(null, E('p', {}, _('Применено')), 'info');
+			self.applyNotice(out);
 		}).catch(function () {});
 	},
 

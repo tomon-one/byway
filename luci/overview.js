@@ -109,7 +109,7 @@ function plain(s) { return (s || '').replace(/\x1b\[[0-9;]*m/g, ''); }
 
 function run(args) {
 	return fs.exec(BYWAY, args).then(function (r) {
-		return plain((r.stdout || '') + (r.stderr || ''));
+		return r.code ? '' : plain(r.stdout || '');
 	}).catch(function () { return ''; });
 }
 
@@ -181,43 +181,65 @@ function takeSubKeys(good) {
 	return !cur || !!fresh;
 }
 
-/* Кнопка «Обновить ключи из подписки» для режимов с несколькими ключами:
-   адрес -- сохранённый, его вписывают в способе «Загрузка из подписки». */
+function subAddress(section) {
+	var value = section.formvalue('main', 'sub_url');
+	return (value == null ? uci.get(KP, 'main', 'sub_url') || '' : value).trim();
+}
+
+/* Обе кнопки меняют один список. Даже для одинакового адреса действует
+   только последний запрос текущей формы. */
+function loadSub(section, url, box, done) {
+	if (section.subPending) section.subPending.box.replaceChildren();
+	var pending = section.subPending = { box: box };
+	box.replaceChildren(E('span', { 'class': 'spinning' }, [ _('Список загружается…') ]));
+	return subscription.load(url).then(function (res) {
+		if (section.subPending !== pending) return;
+		section.subPending = null;
+		if (!box.isConnected) return;
+		if (url !== subAddress(section)) {
+			box.replaceChildren(E('em', {}, [ _('Адрес изменился. Загрузите список заново.') ]));
+			return;
+		}
+		done(res);
+	});
+}
+
 var SubRefresh = form.DummyValue.extend({
 	renderWidget: function () {
-		var note = E('div', { 'style': 'margin-top:.5em' });
+		var section = this.section;
+		var note = E('div', { 'style': 'margin-top:.5em', 'aria-live': 'polite' });
 		var btn = E('button', {
 			'class': 'btn cbi-button-action',
 			'click': ui.createHandlerFn(this, function () {
-				var url = (uci.get(KP, 'main', 'sub_url') || '').trim();
+				var url = subAddress(section);
 				note.innerHTML = '';
 				if (!url) {
 					note.appendChild(E('em', {}, [ _('Подписка не задана: её адрес вписывается в способе «Загрузка из подписки».') ]));
 					return Promise.resolve();
 				}
-				note.appendChild(E('span', { 'class': 'spinning' }, [ _('Список загружается…') ]));
-				return subscription.load(url).then(function (res) {
+				return loadSub(section, url, note, function (res) {
 					var body = res.ok ? res.text : '';
 					var good = subscription.parse(body)
 						.filter(function (x) { return x.ok; })
 						.map(function (x) { return x.url; });
 					note.innerHTML = '';
 					if (!res.ok) {
-						note.appendChild(E('em', { 'style': 'color:#c00' }, [
-							_('byway не запустился: у вашей роли нет права на ключи, либо служба не отвечает.') +
-							(res.err ? ' (' + res.err + ')' : '') ]));
+						note.appendChild(E('em', {}, [
+							res.err || _('Не удалось загрузить подписку. Проверьте соединение с роутером и повторите попытку.') ]));
 						return;
 					}
 					if (!good.length) {
 						var why = (body || '').replace(/^\s*\[[x!*]\]\s*/, '').trim();
-						note.appendChild(E('em', { 'style': 'color:#c00' }, [ why ||
+						note.appendChild(E('em', {}, [ why ||
 							_('Ключей не пришло. Либо адрес неверен, либо ответ не успел прийти — вторая причина вероятнее, если подписка обычно работает.') ]));
 						return;
 					}
 					var kept = takeSubKeys(good);
+					if (section.subList) section.subList.replaceChildren();
+					section.markSubKey = null;
 					note.appendChild(E('div', {}, [ _('Ключей из подписки: %d. Заработают после «Сохранить и применить».').format(good.length) ]));
 					if (!kept)
-						note.appendChild(E('div', { 'style': 'color:#c00' }, [ _('Активного ключа в подписке больше нет — он оставлен прежним.') ]));
+						note.appendChild(E('div', {}, [ _('Активного ключа в подписке больше нет — он оставлен прежним.') ]));
 				});
 			})
 		}, [ _('Обновить ключи из подписки') ]);
@@ -247,7 +269,7 @@ function advice(seen) {
 	/* Ключа нет -- ведёт блок «С чего начать», советы были бы шумом. */
 	if (noKey()) return [];
 	if (f('service'))
-		return [ _('Служба не запущена. Проверьте, что стоит галочка «Включить» и задан ключ, затем нажмите «Перезапустить». Не помогло — «Обслуживание» → «Проверить окружение» назовёт причину.') ];
+		return [ _('Включите byway, выберите ключ и нажмите «Сохранить и применить». Если служба не запустится, откройте «Обслуживание» → «Проверить окружение».') ];
 	var out = [];
 	if (f('vpn'))
 		out.push(_('Связи с сервером VPN нет: ключ вставлен не целиком, устарел, или сервер выключен либо заблокирован. Нажмите «Проверить ключ» ниже; если и там «НЕ РАБОТАЕТ», возьмите свежий ключ у сервиса VPN.'));
@@ -259,24 +281,24 @@ function advice(seen) {
 	return out;
 }
 
-function healthBox(text) {
+function healthBox(text, pending) {
 	var seen = {};
 	(text || '').split('\n').forEach(function (l) {
 		var p = l.split('\t');
 		if (p.length >= 3) seen[p[0]] = { state: p[1], note: p[2] };
 	});
-	var tips = advice(seen).map(function (t) {
-		return E('div', { 'style': 'color:#c00;margin-top:.3em;font-size:90%' }, [ '\u26a0 ' + t ]);
+	var tips = (pending ? [] : advice(seen)).map(function (t) {
+		return E('div', { 'style': 'grid-column:1/-1;margin-top:.3em' }, [ '\u26a0 ' + t ]);
 	});
-	return E('div', {}, Object.keys(checks()).map(function (k) {
-		var v = seen[k] || { state: 'warn', note: _('нет данных') };
+	return E('div', { 'style': 'display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,13em),1fr));gap:.6em 1em' }, Object.keys(checks()).map(function (k) {
+		var v = seen[k] || { state: 'warn', note: pending ? _('идёт проверка…') : _('нет данных') };
 		return E('div', {
-			'style': 'display:inline-block;min-width:13em;margin:0 1.5em .4em 0'
+			'style': 'min-width:0;overflow-wrap:anywhere'
 		}, [
 			E('span', { 'style': 'color:' + (TONE[v.state] || TONE.warn) +
 			                     ';font-size:1.3em' }, '●'),
-			E('span', { 'style': 'margin-left:.4em' }, checks()[k]),
-			E('span', { 'style': 'margin-left:.4em;opacity:.65' }, [ '— ' + v.note ])
+			E('strong', { 'style': 'margin-left:.4em' }, checks()[k]),
+			E('div', { 'style': 'margin-left:1.2em' }, [ v.note ])
 		]);
 	}).concat(tips));
 }
@@ -311,6 +333,7 @@ function connWarn(statusText) {
 }
 
 function connName(statusText) {
+	if (!statusText || !statusText.trim()) return _('нет данных');
 	var g = {};
 	(statusText || '').split('\n').forEach(function (l) {
 		/* \s+, а не \s{2,}: строка «подключение автовыбор из N ключей»
@@ -335,41 +358,28 @@ function connName(statusText) {
    читалось как выбор. */
 var SubPicker = form.DummyValue.extend({
 	renderWidget: function (section_id, option_index, cfgvalue) {
-		var self = this;
+		var section = this.section;
 		var box = E('div', {});
-		var listBox = E('div', { 'style': 'margin-top:.7em' });
+		var listBox = section.subList = E('div', { 'style': 'margin-top:.7em', 'aria-live': 'polite' });
 
 		var btn = E('button', {
 			'class': 'btn cbi-button-action',
 			'click': ui.createHandlerFn(this, function () {
-				/* Спрашиваем значение У ФОРМЫ, а не ищем поле по id в DOM.
-				   Прежняя редакция искала селектором и не находила ничего:
-				   идентификаторы у LuCI свои. Из-за этого кнопка ругалась
-				   «впиши адрес», когда адрес был вписан. */
-				var url = '';
-				try {
-					url = (self.section.formvalue(section_id, 'sub_url') || '').trim();
-				} catch (e) { url = ''; }
-				if (!url)
-					url = (uci.get(KP, 'main', 'sub_url') || '').trim();
+				var url = subAddress(section);
 
 				if (!url) {
 					listBox.innerHTML = '';
-					listBox.appendChild(E('em', { 'style': 'color:#c00' },
+					listBox.appendChild(E('em', {},
 						_('Адрес подписки указывается в поле выше.')));
 					return Promise.resolve();
 				}
-				listBox.innerHTML = '';
-				listBox.appendChild(E('span', { 'class': 'spinning' },
-					_('Список загружается…')));
-				return subscription.load(url).then(function (res) {
+				return loadSub(section, url, listBox, function (res) {
 					var body = res.ok ? res.text : '';
 					var keys = subscription.parse(body);
 					listBox.innerHTML = '';
 					if (!res.ok) {
-						listBox.appendChild(E('em', { 'style': 'color:#c00' }, [
-							_('byway не запустился: у вашей роли нет права на ключи, либо служба не отвечает.') +
-							(res.err ? ' (' + res.err + ')' : '') ]));
+						listBox.appendChild(E('em', {}, [
+							res.err || _('Не удалось загрузить подписку. Проверьте соединение с роутером и повторите попытку.') ]));
 						return;
 					}
 					if (!keys.length) {
@@ -378,13 +388,11 @@ var SubPicker = form.DummyValue.extend({
 						   но ключей внутри нет» лечатся по-разному. */
 						var why = (body || '').replace(/^\s*\[[x!*]\]\s*/, '').trim();
 						/* Массивом: ответ byway несёт тело чужой подписки (ui.js). */
-						listBox.appendChild(E('em', { 'style': 'color:#c00' }, [
+						listBox.appendChild(E('em', {}, [
 							why ? why
 							    : _('Ключей не пришло. Либо адрес неверен, либо ответ не успел прийти — вторая причина вероятнее, если подписка обычно работает.') ]));
 						return;
 					}
-					var cur = uci.get(KP, 'main', 'node_url') || '';
-
 					/* Складываем ВСЕ пригодные ключи разом. Тогда режимы
 					   «выбрать вручную» и «автовыбор» получают их готовыми,
 					   и подписку не надо загружать заново. */
@@ -394,13 +402,22 @@ var SubPicker = form.DummyValue.extend({
 					   на экране останется прежний список, а в настройках уже
 					   будет новый; переименованный активный ключ -- с новым
 					   именем. */
+					if (!good.length) {
+						listBox.appendChild(E('em', {}, [ _('В подписке нет подходящих ключей. Прежний список сохранён.') ]));
+						return;
+					}
 					takeSubKeys(good);
-					cur = uci.get(KP, 'main', 'node_url') || '';
+					var cur = uci.get(KP, 'main', 'node_url') || '';
 					listBox.appendChild(E('div', {
 						'style': 'margin-bottom:.5em;opacity:.75'
 					}, [ _('Найдено ключей: ') + keys.length +
 					   _('. Нужный отмечается ниже:') ]));
 
+					section.markSubKey = function (key) {
+						listBox.querySelectorAll('input[name="bwkey"]').forEach(function (radio, i) {
+							radio.checked = keys[i].url === key;
+						});
+					};
 					keys.forEach(function (k, i) {
 						var id = 'bwkey' + i;
 						var radio = E('input', {
@@ -412,7 +429,12 @@ var SubPicker = form.DummyValue.extend({
 							'checked': (k.url === cur) ? 'checked' : null
 						});
 						radio.addEventListener('change', function () {
+							if (url !== subAddress(section)) {
+								listBox.replaceChildren(E('em', {}, [ _('Адрес изменился. Загрузите список заново.') ]));
+								return;
+							}
 							uci.set(KP, 'main', 'node_url', k.url);
+							if (REPAINT_ACTIVE) REPAINT_ACTIVE();
 							uci.set('byway', 'main', 'conn_mode', 'sub');
 						});
 						listBox.appendChild(E('div', {
@@ -484,26 +506,40 @@ return view.extend({
 			warnEl.innerHTML = '';
 			connWarn(txt).forEach(function (w) {
 				warnEl.appendChild(E('div', {
-					'style': 'color:#c00; font-weight:bold; margin-top:4px'
+					'style': 'font-weight:bold; margin-top:4px'
 				}, [ '\u26a0 ' + w ]));
 			});
 		};
 		showWarn(STATUS);
 
 		var healthCheck;
-		var refreshHealth = function () {
-			health.replaceChildren(E('span', { 'class': 'spinning' }, _('идёт проверка…')));
-			var check = run([ 'health' ]);
-			healthCheck = check;
-			return check.then(function (result) {
-				if (healthCheck === check)
-					health.replaceChildren(healthBox(result));
+		var refresh = function (initial) {
+			var check = healthCheck = run([ 'health' ]);
+			var result = null, current = null;
+			function paint() {
+				if (healthCheck !== check) return;
+				/* При ручной проверке берём состояние службы из свежего status.
+				   Пока он не ответил, используем health или начальную сводку. */
+				var service = (current == null ? STATUS : current).match(/^service\t.*$/m);
+				var text = result || '';
+				if (service && (current || !/^service\t/m.test(text)))
+					text += '\n' + service[0];
+				health.replaceChildren(healthBox(text, result === null));
+			}
+			paint();
+			var done = check.then(function (text) {
+				result = text;
+				paint();
 			});
-		};
-		var refresh = function () {
-			return Promise.all([ refreshHealth(), run([ 'status', '--short' ]).then(function (status) {
+			if (initial) return done;
+			return Promise.all([ done, run([ 'status', '--short' ]).then(function (status) {
+				if (healthCheck !== check) return;
+				current = status;
+				if (!status) { paint(); return; }
+				STATUS = status;
 				nameEl.textContent = connName(status);
 				showWarn(status);
+				paint();
 			}) ]);
 		};
 
@@ -712,6 +748,7 @@ return view.extend({
 				});
 				radio.addEventListener('change', function () {
 					uci.set(KP, 'main', 'node_url', k);
+					if (s.markSubKey) s.markSubKey(k);
 				});
 				box.appendChild(E('div', { 'style': 'padding:.25em 0' }, [
 					radio,
@@ -780,7 +817,7 @@ return view.extend({
 
 		/* Подпись проекта внизу, мелко: заголовка вверху нет намеренно. */
 		return m.render().then(function (node) {
-			refreshHealth();
+			refresh(true);
 			var sig = E('div', { 'style': 'margin-top:2em; font-size:85%; opacity:.6' }, [ '' ]);
 			node.appendChild(sig);
 			fs.exec(bwui.BYWAY, [ 'version' ]).then(function (r) {

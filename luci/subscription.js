@@ -1,6 +1,7 @@
 'use strict';
 'require baseclass';
 'require fs';
+'require rpc';
 'require byway.lang as lang';
 'require byway.ui as bwui';
 
@@ -58,7 +59,8 @@ function keyId(u, exact) {
 	var b = (u || '').split('#')[0];
 	var m = b.match(/^([a-z0-9+.-]+):\/\/([^@\/?]*@)?([^\/?]+)/i);
 	var t = b.match(/[?&]type=([^&]*)/);
-	if (!m) return b;
+	/* Base64 у старых SS и VMess чувствителен к регистру. */
+	if (!m || (/^(ss|vmess)$/i.test(m[1]) && !m[2])) return b;
 	return [ m[1].toLowerCase(), m[2] || '', m[3].toLowerCase(),
 		exact ? b.slice(m[0].length) : (t ? t[1] : '') ].join('|');
 }
@@ -73,15 +75,39 @@ function active(keys, current) {
 	if (candidates.length === 1) return candidates[0];
 }
 
+/* Отдельный запрос: задержка ответа start не должна задерживать
+   остальные вызовы LuCI. Готовность определяет файл результата. */
+var start = rpc.declare({
+	object: 'file', method: 'exec', params: [ 'command', 'params' ],
+	nobatch: true, reject: true
+});
+
 function load(url) {
 	if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
-	/* Адрес передаётся файлом: аргументы процесса видны другим пользователям. */
-	return fs.write('/var/run/byway-sub.url', url + '\n', 384).then(function () {
-		return fs.exec(bwui.BYWAY, [ 'sub' ]).then(function (r) {
-			return { ok: true, text: bwui.plain((r.stdout || '') + (r.stderr || '')) };
-		}).catch(function (e) {
-			return { ok: false, err: bwui.plain((e && (e.message || String(e))) || '') };
+	var token = Array.from(crypto.getRandomValues(new Uint32Array(4)), function (n) {
+		return n.toString(16).padStart(8, '0');
+	}).join('');
+	var path = '/var/run/byway-sub-url-' + token;
+	var until = Date.now() + 300000, failed = false;
+	function result() {
+		return fs.exec(bwui.BYWAY, [ 'sub-panel', 'read', token ]).then(function (r) {
+			if ((r.code === 3 || (r.code === 4 && !failed)) && Date.now() < until)
+				return new Promise(function (resolve) { setTimeout(resolve, 750); }).then(result);
+			if (r.code === 3 || r.code === 4) throw new Error();
+			var text = bwui.plain(r.stdout || '').replace(/^\s*\[[x!*]\]\s*/, '').trim();
+			return r.code === 0 ? { ok: true, text: text } : { ok: false, err: text };
 		});
+	}
+	return fs.write(path, url + '\n', 384).then(function () {
+		start(bwui.BYWAY, [ 'sub-panel', 'start', token ]).then(function (r) {
+			failed = r.code !== 0;
+		}, function () {
+			/* После таймаута задача уже может выполняться. */
+			failed = true;
+		});
+		return new Promise(function (resolve) { setTimeout(resolve, 350); }).then(result);
+	}).catch(function () {
+		return fs.remove(path).catch(function () {}).then(function () { return { ok: false }; });
 	});
 }
 

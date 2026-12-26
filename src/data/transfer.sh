@@ -4,7 +4,7 @@
 # --with-key; import кладёт прежнее в before-import.
 
 tf_uc() {
-    BW_LISTS=$LISTS BW_ROUTES=$ROUTES_DIR BW_CONF=$CONF BW_ACCESS=$ACCESS bw_uc "$@"
+    BW_OUT=$OUT BW_LISTS=$LISTS BW_ROUTES=$ROUTES_DIR BW_CONF=$CONF BW_ACCESS=$ACCESS bw_uc "$@"
 }
 
 cmd_clear() {

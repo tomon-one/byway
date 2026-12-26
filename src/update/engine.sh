@@ -27,8 +27,8 @@ cmd_engine() {
     esac
     take_lock /var/run/byway-engine.lock "$(_t 'замена движка')" || die "замена движка уже идёт"
     trap 'engine_clean' EXIT
-    trap 'engine_clean; exit 130' INT
-    trap 'engine_clean; exit 143' TERM
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
     _erc=0
     engine_env bw_uc engine "$@" || _erc=$?
     return "$_erc"

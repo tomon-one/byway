@@ -308,6 +308,9 @@ function pl_ruleset() {
 	// одна транзакция. `elements = {  }` -- синтаксическая ошибка, набор без
 	// элементов nft принимает. Имя набора -- privnets, НЕ reserved: у nftables
 	// 1.0.2 это ключевое слово, и таблица отвергается целиком (2026-09-07).
+	// После DNAT fw4 (-100): иначе при перенаправлении внешнего DNS на роутер
+	// Xray открывает ответный UDP-сокет на LAN:53 и забирает запросы dnsmasq.
+	// Число вместо имени dstnat для nftables 1.0.2.
 	// Порядок prerouting: приватное и адреса роутера -- первым return (иначе
 	// пакет самому роутеру на порт tproxy получал метку, и гостевая зона с
 	// input REJECT переставала держать гостя), потом короткое замыкание по
@@ -321,7 +324,7 @@ function pl_ruleset() {
 		'\tset subnets {\n\t\ttype ipv4_addr\n\t\tflags interval\n\t\tauto-merge\n\t\t' +
 		(nets !== '' ? 'elements = { ' + nets + ' }' : '') + '\n\t}' + v6sets +
 			(devices !== '' ? pl_vpn_devices(devices) : '') + '\n' +
-		'\tchain prerouting {\n\t\ttype filter hook prerouting priority mangle; policy accept;\n' +
+		'\tchain prerouting {\n\t\ttype filter hook prerouting priority -99; policy accept;\n' +
 		(rlo ? '\t\tiif lo meta mark & ' + mark + ' != ' + mark + ' return\n' : '') + direct +
 		(rlo ? '\t\tiifname != { "lo", ' + ifl + ' } return\n' :
 		       '\t\tiifname != { ' + ifl + ' } return\n') +
@@ -352,7 +355,7 @@ function cmd_nftsig() {
 	let f = [ getenv('BW_LISTS') + '/subnets.lst' ];
 	for (let p in split(trim(u('preset')), /[ \t\n]+/))
 		if (p !== '') push(f, getenv('BW_PRESETS') + '/' + p + '.sub');
-	print(join('|', map([ 'fakeip_pool', 'mark', 'tproxy_port', 'interface', 'list_mode', 'block_quic', 'on_failure' ], u)), '|');
+	print(join('|', map([ 'fakeip_pool', 'mark', 'tproxy_port', 'interface', 'list_mode', 'block_quic', 'on_failure', 'router_via_vpn' ], u)), '|');
 	print(run([ 'sh', '-c', 'md5sum "$@" 2>/dev/null | cut -d" " -f1 | md5sum | cut -d" " -f1', 'sh', ...f ]).out);
 }
 

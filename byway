@@ -21,7 +21,7 @@ set -e
 # 0.3 Ford, 0.4 Ice Road, 0.5 Trail, 0.6 Bypass, 0.7 Country Lane, 0.8 Old
 # Road.
 # Автообновление ходит только внутри минорной версии (cmd_watch).
-BYWAY_NUM="0.4.3"
+BYWAY_NUM="0.4.4"
 BYWAY_NAME="Ice Road"
 BYWAY_VERSION="$BYWAY_NUM ($BYWAY_NAME)"
 # Откуда берутся обновления; чужая сборка меняет одно место.
@@ -139,16 +139,14 @@ _t() {
 # ucode читает программу только из файла, который можно перематывать:
 # конвейер падает на 25.12 («Invalid seek»), /dev/fd нет на 22.03 (стенды
 # 2026-10-16). Поэтому она вырезается в файл -- заново, когда сменился сам
-# byway (inode, размер, время). /var/run, а не /var/run/byway: файл исполняет
+# byway (сумма содержимого). /var/run, а не /var/run/byway: файл исполняет
 # root, и каталог, куда пишет кто-то ещё, дал бы подменить программу.
 # BW_SELF -- путь к byway: стенды подгружают его кусок под другим именем.
 BW_SELF=${BW_SELF:-}
-BW_UCF=/var/run/byway.uc
 # Скомпилированная (ucode -c): разбор 260 КБ исходника стоит ~0,15 с на
 # роутере при каждом вызове, байткод грузится впятеро быстрее (стенд
 # 2026-10-18). Строгий режим (-S) задаётся при компиляции. Не скомпилировалась
 # -- идёт исходник.
-BW_UCC=/var/run/byway.ucc
 
 bw_uc_compile() {
     if ucode -c -S -o "$BW_UCC.$$" "$BW_UCF" >/dev/null 2>&1 &&
@@ -161,18 +159,19 @@ bw_uc_compile() {
 
 bw_uc_prep() {
     [ -n "$BW_SELF" ] || BW_SELF=$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")
-    _ust=$(ls -lni "$BW_SELF" 2>/dev/null || true)
-    # И сам ucode: apk upgrade сменил формат байткода, старый кэш валил все
-    # команды «Bytecode version mismatch», cron тоже (2026-11-13).
-    [ -z "$_ust" ] || _ust="$_ust $(ls -lniL "$(command -v ucode)" /usr/lib/libucode.so* 2>/dev/null | tr '\n' ' ')"
-    if [ -z "$_ust" ] || [ "$(head -n 1 "$BW_UCF" 2>/dev/null)" != "// $_ust" ]; then
+    # Отдельная пара на каждую сборку: поздний компилятор старой
+    # версии не перезапишет новый байткод. После apk upgrade учитываем
+    # и смену формата ucode. Кэш живёт в памяти до перезагрузки.
+    _ust=$(md5sum "$BW_SELF") || die "часть byway на ucode не извлечена в /var/run" >&2
+    _key=$({ printf '%s\n' "$_ust"; ls -lniL "$(command -v ucode)" /usr/lib/libucode.so* 2>/dev/null; } | md5sum)
+    BW_UCF=/var/run/byway-cache-${_key%% *}.uc
+    BW_UCC=${BW_UCF}c
+    if [ ! -f "$BW_UCF" ]; then
+        find /var/run -maxdepth 1 -name 'byway-cache-*.uc*' -mmin +60 -type f -exec rm -f {} \; 2>/dev/null || true
         # Без своей части файл -- не byway (стенд подгрузил кусок под чужим
         # именем): пустая программа молча отдала бы пустой вывод.
         grep -q '^#@uc-begin$' "$BW_SELF" 2>/dev/null ||
             die "часть byway на ucode не извлечена в /var/run" >&2
-        # Байткод прежней версии -- прочь ДО подмены исходника: параллельный
-        # вызов увидел бы новый исходник и запустил старый байткод.
-        rm -f "$BW_UCC" 2>/dev/null || true
         # Нехватка места в /tmp обрезает файл, а sed и ucode -c отвечают
         # успехом: обрезанный байткод вставал на место навсегда, и все
         # команды падали «Premature EOF» (Ф9, п2-20). Исходник сверяется по
@@ -181,6 +180,7 @@ bw_uc_prep() {
         { printf '// %s\n' "$_ust"
           sed -n '/^#@uc-begin$/,/^#@uc-end$/{/^#@uc-/d;p}' "$BW_SELF"; } > "$BW_UCF.$$" &&
             [ "$(sed 1d "$BW_UCF.$$" | wc -c)" = "$_uw" ] &&
+            [ "$(md5sum "$BW_SELF")" = "$_ust" ] &&
             mv "$BW_UCF.$$" "$BW_UCF" || {
                 rm -f "$BW_UCF.$$" 2>/dev/null || true
                 # В stderr: первый вызов бывает внутри $(…), и слова пропадали
@@ -335,7 +335,6 @@ cmd_gen() {
     BW_BADLIST=$BADLIST BW_ACCESS=$ACCESS BW_PROBE=$PROBE_DOMAIN \
     BW_SELFMARK=$_gm \
         bw_uc gen || _grc=$?
-    rm -rf "$_lock" 2>/dev/null || true
     [ "$_grc" = 0 ] || exit "$_grc"
 }
 
@@ -351,7 +350,10 @@ pr_env() {
 cmd_check() {
     # ucode сигналы не ловит: прерванный check оставлял черновик с uuid
     # (аудит 0.4.3). После себя -- ничего.
-    trap 'rm -f /var/run/byway-check.json 2>/dev/null || true' EXIT INT TERM
+    BW_CHECK=/var/run/byway-check.$$.json
+    export BW_CHECK
+    trap 'rm -f "$BW_CHECK" 2>/dev/null || true' EXIT
+    trap 'exit 143' INT TERM
     pr_env
     BW_SELFMARK=$PR_MARK bw_uc check "$@"
 }
@@ -359,12 +361,16 @@ cmd_check() {
 # PROBE_URL -- проверить через ноду конкретный сайт, а не только выход;
 # PROBE_PORT -- порт временного socks-входа. --all -- каждый ключ автовыбора.
 cmd_probe() {
+    take_lock /var/run/byway-probe.lock "$(_t 'Проверка ключа')" ||
+        die "уже идёт другая задача — дождаться её конца"
     trap '_pp=$(cat /var/run/byway/probe.pid 2>/dev/null || true)
           [ -z "$_pp" ] || kill "$_pp" 2>/dev/null || true
           rm -f /var/run/byway/probe.pid 2>/dev/null || true
           for _pf in /var/run/byway-probe.json /var/run/byway-probe.log /var/run/byway-probe.out; do
               [ ! -f "$_pf" ] || : > "$_pf"
-          done' EXIT INT TERM
+          done
+          rm -rf /var/run/byway-probe.lock' EXIT
+    trap 'exit 143' INT TERM
     pr_env
     # BW_TTY -- в терминале таблица короче и цветом; панель читает прежний вид.
     _ptty=""; [ -t 1 ] && _ptty=1
@@ -410,11 +416,54 @@ cmd_presets() {
 ROUTES_DIR=$LISTS/routes
 
 # Подписка: загрузка и вывод ключей построчно -- в ucode (uc/presets.uc,
-# cmd_sub). Адрес -- окружением или файлом /var/run/byway-sub.url (панель,
-# меню): аргументы видны всем в /proc/*/cmdline.
+# cmd_sub). Адрес -- окружением или файлом /var/run/byway-sub.url (меню): аргументы видны всем в /proc/*/cmdline.
 
 cmd_sub() {
     BW_SUB_URL=${1:-${BW_SUB_URL:-}} bw_uc sub
+}
+
+# У каждой вкладки свой запрос. В аргументах только случайный номер.
+# Ответ с ключами не попадает в общий job log. Забирается один раз.
+cmd_sub_panel() {
+    case "$2" in ''|*[!0-9a-f]*) return 1 ;; esac
+    [ "${#2}" = 32 ] || return 1
+    _sub=/var/run/byway-sub-task-$2
+    case "$1" in
+      start)
+        umask 077
+        mkdir "$_sub" || return 1
+        mv "/var/run/byway-sub-url-$2" "$_sub/url" || { rmdir "$_sub"; return 1; }
+        _setsid=""
+        command -v setsid >/dev/null 2>&1 && _setsid=setsid
+        $_setsid "$0" sub-panel run "$2" </dev/null >/dev/null 2>&1 &
+        echo started
+        ;;
+      run)
+        trap 'rm -rf "$_sub"' EXIT
+        trap 'exit 143' TERM
+        trap '' HUP
+        _rc=0
+        BW_SUB_FILE=$_sub/url bw_uc sub > "$_sub/data" 2>&1 || _rc=$?
+        printf '%s\n' "$_rc" > "$_sub/result.tmp"
+        mv "$_sub/result.tmp" "$_sub/result"
+        # Вкладка могла закрыться во время загрузки.
+        _left=60
+        while [ -f "$_sub/data" ] && [ "$_left" -gt 0 ]; do
+            sleep 2
+            _left=$((_left - 2))
+        done
+        ;;
+      read)
+        [ -f "/var/run/byway-sub-url-$2" ] && { echo pending; return 4; }
+        [ -d "$_sub" ] || return 1
+        [ -f "$_sub/result" ] || { echo waiting; return 3; }
+        _rc=$(cat "$_sub/result")
+        cat "$_sub/data"
+        rm -f "$_sub/data"
+        [ "$_rc" = 0 ]
+        ;;
+      *) return 1 ;;
+    esac
 }
 
 # Перехват (nft, маршрут, dnsmasq, запрет «не пускать мимо VPN») -- в ucode
@@ -441,7 +490,7 @@ cmd_plumb() {
     # только после конца подъёма.
     _ppid=""
     trap 'rm -rf "$_plock" 2>/dev/null; true' EXIT
-    trap '[ -n "$_ppid" ] && kill "$_ppid" 2>/dev/null; rm -rf "$_plock" 2>/dev/null; exit 143' INT TERM
+    trap '[ -n "$_ppid" ] && kill "$_ppid" 2>/dev/null; exit 143' INT TERM
     # Снятие доводится до конца: обрыв ssh или Ctrl+C посередине оставлял
     # dnsmasq на движке без таблицы, а метка «сняли руками» запирала сторожа
     # (Ф9, п2-21). Игнор сигнала наследует и ucode.
@@ -456,7 +505,6 @@ cmd_plumb() {
     _prc=0
     wait "$_ppid" || _prc=$?
     _ppid=""
-    rm -rf "$_plock" 2>/dev/null || true
     return "$_prc"
 }
 
@@ -549,13 +597,23 @@ cmd_job() {
         # Под set -e упавшая команда обрывала бы обёртку: ни «== конец», ни
         # снятого PID (Ф9, п4-51). Код ловится if-ом.
         shift
+        # Родитель должен передать замок до того, как работник его снимет.
+        # При прямом запуске job run родителя и замка нет.
+        _tries=3
+        while [ -d "$JOBLCK" ]; do
+            _owner=$(cat "$JOBLCK/pid" 2>/dev/null || true)
+            [ "$_owner" != "$$" ] || break
+            [ -z "$_owner" ] || [ "$_owner" = "$PPID" ] || return 1
+            [ "$_tries" -gt 0 ] || return 1
+            _tries=$((_tries - 1))
+            sleep 1
+        done
         _jr=0
         {
             case "$1" in
               restart|reload) if /etc/init.d/byway "$1" 2>&1; then :; else _jr=$?; fi ;;
               # Скачать -- ещё не применить: файлы в работу переносит reload.
-              presets) if "$0" presets 2>&1; then :; else _jr=$?; fi
-                       /etc/init.d/byway reload 2>&1 || true ;;
+              presets) "$0" presets 2>&1 && /etc/init.d/byway reload 2>&1 || _jr=$? ;;
               *) if "$0" "$@" 2>&1; then :; else _jr=$?; fi ;;
             esac
             printf '\n== %s\n' "$(_t конец)"
@@ -568,11 +626,11 @@ cmd_job() {
         sed "s/$(printf '\033')\[[0-9;]*m//g" "$JOBLOG" 2>/dev/null || true
         # Код 3 -- «ещё идёт»: панель судит по коду, а не по тексту. Конец --
         # 0, если задача удалась, иначе 1.
-        if [ -f "$JOBPID" ] && kill -0 "$(cat "$JOBPID" 2>/dev/null)" 2>/dev/null; then
+        if [ -d "$JOBLCK" ] && kill -0 "$(cat "$JOBLCK/pid" 2>/dev/null)" 2>/dev/null; then
             printf '%s\n' "$(_t '… идёт')"
             return 3
         fi
-        [ "$(cat "$JOBRC" 2>/dev/null || echo 0)" = 0 ] || return 1
+        [ "$(cat "$JOBRC" 2>/dev/null || echo 1)" = 0 ] || return 1
         ;;
       *) die "byway job update|engine [ВЕРСИЯ]|probe [ССЫЛКА|--all]|gen|presets|restart|reload|import [--no-key]|log" ;;
     esac
@@ -672,14 +730,14 @@ update_env() {
 # Идёт установка (метка byway-update.inst) -- каталог не трогаем: установщик
 # с игнором сигналов доводит её из него сам.
 cmd_update() {
-    trap '[ -f /var/run/byway-update.inst ] || { _ud=$(cat /var/run/byway-update.dir 2>/dev/null); [ -n "$_ud" ] && rm -rf "$_ud"; rm -f /var/run/byway-update.dir; }; exit 130' INT
-    trap '[ -f /var/run/byway-update.inst ] || { _ud=$(cat /var/run/byway-update.dir 2>/dev/null); [ -n "$_ud" ] && rm -rf "$_ud"; rm -f /var/run/byway-update.dir; }; exit 143' TERM
     # Одно обновление за раз: консоль, панель и ночное шли разом, и копия для
     # отката получала уже новую версию (Ф9, п2-2). Замок берёт и --check: он
     # пишет те же метки, что ночная проверка, и поверх установки мог съесть
     # её ночь (аудит 0.4.3).
     take_lock /var/run/byway-update.lock "$(_t 'обновление')" || die "обновление уже идёт"
     trap 'rm -rf /var/run/byway-update.lock 2>/dev/null; true' EXIT
+    trap '[ -f /var/run/byway-update.inst ] || { _ud=$(cat /var/run/byway-update.dir 2>/dev/null); [ -n "$_ud" ] && rm -rf "$_ud"; rm -f /var/run/byway-update.dir; }; exit 130' INT
+    trap '[ -f /var/run/byway-update.inst ] || { _ud=$(cat /var/run/byway-update.dir 2>/dev/null); [ -n "$_ud" ] && rm -rf "$_ud"; rm -f /var/run/byway-update.dir; }; exit 143' TERM
     _urc=0
     update_env bw_uc update "$@" || _urc=$?
     trap - INT TERM
@@ -715,8 +773,8 @@ cmd_engine() {
     esac
     take_lock /var/run/byway-engine.lock "$(_t 'замена движка')" || die "замена движка уже идёт"
     trap 'engine_clean' EXIT
-    trap 'engine_clean; exit 130' INT
-    trap 'engine_clean; exit 143' TERM
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
     _erc=0
     engine_env bw_uc engine "$@" || _erc=$?
     return "$_erc"
@@ -735,7 +793,7 @@ cmd_lang() {
 # --with-key; import кладёт прежнее в before-import.
 
 tf_uc() {
-    BW_LISTS=$LISTS BW_ROUTES=$ROUTES_DIR BW_CONF=$CONF BW_ACCESS=$ACCESS bw_uc "$@"
+    BW_OUT=$OUT BW_LISTS=$LISTS BW_ROUTES=$ROUTES_DIR BW_CONF=$CONF BW_ACCESS=$ACCESS bw_uc "$@"
 }
 
 cmd_clear() {
@@ -1002,6 +1060,7 @@ case "${1:-}" in
   probe) shift; cmd_probe "$@" ;;
   check)  shift; cmd_check "$@" ;;
   sub)    shift; cmd_sub "$@" ;;
+  sub-panel) cmd_sub_panel "$2" "$3" ;;
   presets) cmd_presets ;;
   health) cmd_health ;;
   doctor) shift; cmd_doctor "$@" ;;
@@ -1345,7 +1404,7 @@ function c_sets() {
 		[ 'xray_bin', 'r', '^/[^ ]+$', _t('путь к ядру Xray; обычно его вписывает byway core') ],
 		// Панель их даёт, а `byway set` о них молчал, хотя обещает «все
 		// настройки» (аудит 0.4.3). JSON проверяется ещё и разбором.
-		[ 'conn_label', 'r', '^[^\\x00-\\x1f\\x7f]{0,64}$', _t('название своего конфига (способ «свой конфиг»)') ],
+		[ 'conn_label', 'r', '^[^[:cntrl:]]{0,64}$', _t('название своего конфига (способ «свой конфиг»)') ],
 		[ 'outbound_json', 'r', '^\\{.*\\}$', _t('свой конфиг аутбаунда — объект JSON') ],
 		[ 'fakeip_pool', 'r', '^[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+/[0-9]+$', _t('пул подставных адресов') ],
 		[ 'fakeip6_pool', 'r', '^[0-9a-fA-F:]+/[0-9]+$', _t('пул подставных адресов IPv6') ],
@@ -1903,7 +1962,8 @@ function mg_path(kind, soft) {
 	for (let r in rts) push(src, routes + '/' + r + '.lst');
 	for (let p in pre) push(src, presets + '/' + p + (dom ? '.lst' : '.sub'));
 
-	let sig = [ join(' ', pre) + '|' + join(' ', rts) ], newest = 0;
+	// Версия формата исключает кэш 0.4.3, где domain: снимался и с подсетей.
+	let sig = [ '2', join(' ', pre) + '|' + join(' ', rts) ], newest = 0;
 	for (let f in src) {
 		let s = fs.stat(f);
 		if (!s) continue;
@@ -1957,7 +2017,8 @@ function mg_path(kind, soft) {
 	              // «domain:a.com» -- одно и то же, а в правиле были две
 	              // (аудит 0.4.3). Семантика от снятия не меняется: префикс
 	              // вернётся при записи конфига.
-	              'sed -e "s/^[[:space:]]*//" -e "s/[[:space:]]*$//" -e "s/^domain://" | sort -u > "$1.s" && mv "$1.s" "$2"',
+	              'sed -e "s/^[[:space:]]*//" -e "s/[[:space:]]*$//"' +
+	              (dom ? ' -e "s/^domain://"' : '') + ' | sort -u > "$1.s" && mv "$1.s" "$2"',
 	              'sh', tmp, out ], true);
 	fs.unlink(tmp);
 	if (r.code != 0) { fs.unlink(tmp + '.s'); return mg_bad(soft); }
@@ -2663,6 +2724,13 @@ function ob_transport(N) {
 		if (xv < 10824)
 			ob_dief('движку %s транспорт xhttp неизвестен (нужен Xray-core 1.8.24 или новее) — обновить: byway core tested, либо взять ключ на ws', ob_xrayv(12));
 		let x = { path: N.PATH, host: N.WSHOST };
+		// Ранний SplitHTTP поддерживает только загрузку отдельными POST.
+		// Незнакомые mode и extra старые ядра принимают, но игнорируют.
+		if (xv < 241111) {
+			if ((N.MODE != '' && N.MODE != 'auto' && N.MODE != 'packet-up') || N.EXTRA != '')
+				ob_die('Для выбранного режима XHTTP или параметра extra нужен Xray-core 24.11.11 или новее.');
+			if (xv < 241031) return { network: 'splithttp', splithttpSettings: x };
+		}
 		if (N.MODE != '') x.mode = N.MODE;
 		// extra -- один объект (json_obj_ok в разборе); не JSON вовсе --
 		// отказ здесь, прежде отвергал движок.
@@ -2695,6 +2763,8 @@ function ob_transport(N) {
 			if (type(e.mode) == 'string' && e.mode !== '') x.mode = e.mode;
 			x.extra = e;
 		}
+		if (xv < 241130 && x.mode == 'stream-one')
+			ob_die('Для режима XHTTP stream-one нужен Xray-core 24.11.30 или новее.');
 		return { network: 'xhttp', xhttpSettings: x };
 	}
 	if (t == 'hysteria') {
@@ -2812,11 +2882,13 @@ function ob_finalmask(N, st) {
 
 // Протокол и settings.
 function ob_outbound(N) {
-	let p = N.PROTO, port = int(N.PORT);
+	// Xray 26.12.22 больше не принимает vnext и servers.
+	let p = N.PROTO, port = int(N.PORT), flat = ob_xver() >= 261222;
+	let srv = { address: N.HOST, port: port };
 	if (p == 'vless') {
 		let usr = { id: N.UUID, encryption: N.ENC || 'none' };
 		if (N.FLOW != '') usr.flow = N.FLOW;
-		return { protocol: 'vless', settings: { vnext: [ { address: N.HOST, port: port, users: [ usr ] } ] } };
+		return { protocol: p, settings: flat ? { ...srv, ...usr } : { vnext: [ { ...srv, users: [ usr ] } ] } };
 	}
 	if (p == 'hysteria')
 		return { protocol: 'hysteria', settings: { version: 2, address: N.HOST, port: port } };
@@ -2833,25 +2905,24 @@ function ob_outbound(N) {
 		if (N.WGRES != '') { s.reserved = []; for (let x in split(N.WGRES, ',')) push(s.reserved, int(x)); }
 		return { protocol: 'wireguard', settings: s };
 	}
-	if (p == 'vmess')
-		return { protocol: 'vmess', settings: { vnext: [ { address: N.HOST, port: port,
-			users: [ { id: N.UUID, alterId: int(N.AID || '0'), security: N.METHOD || 'auto' } ] } ] } };
-	if (p == 'trojan')
-		return { protocol: 'trojan', settings: { servers: [ { address: N.HOST, port: port, password: N.PASS } ] } };
-	if (p == 'shadowsocks')
-		return { protocol: 'shadowsocks', settings: { servers: [ { address: N.HOST, port: port,
-			method: N.METHOD, password: N.PASS } ] } };
-	if (p == 'socks') {
-		let srv = { address: N.HOST, port: port };
-		if (N.USER != '') srv.users = [ { user: N.USER, pass: N.PASS } ];
-		return { protocol: 'socks', settings: { servers: [ srv ] } };
+	if (p == 'vmess') {
+		let usr = { id: N.UUID, security: N.METHOD || 'auto' };
+		if (!flat) usr.alterId = int(N.AID || '0');
+		return { protocol: p, settings: flat ? { ...srv, ...usr } : { vnext: [ { ...srv, users: [ usr ] } ] } };
 	}
-	if (p == 'http') {
-		let srv = { address: N.HOST, port: port };
-		if (N.USER != '') srv.users = [ { user: N.USER, pass: N.PASS } ];
-		return { protocol: 'http', settings: { servers: [ srv ] } };
+	if (p == 'trojan' || p == 'shadowsocks') {
+		srv.password = N.PASS;
+		if (p == 'shadowsocks') srv.method = N.METHOD;
+	} else if (p == 'socks' || p == 'http') {
+		if (N.USER != '') {
+			let auth = { user: N.USER, pass: N.PASS };
+			if (flat) srv = { ...srv, ...auth };
+			else srv.users = [ auth ];
+		}
+	} else {
+		ob_dief('протокол %s не собран', p);
 	}
-	ob_dief('протокол %s не собран', p);
+	return { protocol: p, settings: flat ? srv : { servers: [ srv ] } };
 }
 
 // Свой конфиг (conn_mode outbound): один объект JSON, тег -- наш.
@@ -2937,7 +3008,7 @@ function ob_key(url, tag, prev_sni, prev_wshost) {
 		if (N.FLOW != '')
 			ob_warnf('mux отключён: он не сочетается с flow=%s (Vision делит поток сам)', N.FLOW);
 		else if (N.TYPE == 'xhttp' || N.TYPE == 'grpc' || N.TYPE == 'hysteria')
-			ob_warnf('mux отключён: у транспорта %s своё мультиплексирование, второй слой поверх только вредит', N.TYPE);
+			ob_warnf('Для транспорта %s byway отключил настройку Mux. Транспорт сам объединяет соединения.', N.TYPE);
 		else
 			mux = { enabled: true, concurrency: int(mc) };
 	}
@@ -3089,7 +3160,7 @@ function g_tp_sane(p, lp) {
 // мерка у сборки и у правил nft (plumb.uc).
 function g_direct_port(tp, lp) {
 	let p = int(tp) + 2;
-	if (p == int(lp)) p++;
+	while (p == int(lp) || p == 53) p++;
 	if (p > 65535) p = int(tp) - 2;
 	if (p == int(lp)) p--;
 	return '' + p;
@@ -3126,7 +3197,7 @@ function g_pool_sane(p, quiet) {
 	let lo = ((int(o[0]) << 24) | (int(o[1]) << 16) | (int(o[2]) << 8) | int(o[3])) & ~(sz - 1), hi = lo + sz - 1;
 	for (let r in [ [ '0.0.0.0', 8 ], [ '10.0.0.0', 8 ], [ '100.64.0.0', 10 ], [ '127.0.0.0', 8 ], [ '169.254.0.0', 16 ],
 	                [ '172.16.0.0', 12 ], [ '192.168.0.0', 16 ], [ '224.0.0.0', 3 ] ]) {
-		let q = split(r[0], '.'), rs = (int(q[0]) << 24) | (int(q[1]) << 16), re = rs + (1 << (32 - r[1])) - 1;
+		let q = split(r[0], '.'), rs = (int(q[0]) << 24) | (int(q[1]) << 16) | (int(q[2]) << 8) | int(q[3]), re = rs + (1 << (32 - r[1])) - 1;
 		if (lo <= re && hi >= rs) {
 			if (!quiet) warnf('пул %s задевает приватный или зарезервированный %s/%s -- он мёртв: цепочка nft отсекает такие адреса первым же правилом', p, r[0], r[1]);
 			return false;
@@ -3137,7 +3208,7 @@ function g_pool_sane(p, quiet) {
 	for (let r in [ [ '10.0.0.0', 8 ], [ '100.64.0.0', 10 ], [ '172.16.0.0', 12 ],
 	                [ '192.168.0.0', 16 ], [ '198.18.0.0', 15 ], [ '198.51.100.0', 24 ],
 	                [ '203.0.113.0', 24 ], [ '240.0.0.0', 4 ] ]) {
-		let q = split(r[0], '.'), rs = (int(q[0]) << 24) | (int(q[1]) << 16), re = rs + (1 << (32 - r[1])) - 1;
+		let q = split(r[0], '.'), rs = (int(q[0]) << 24) | (int(q[1]) << 16) | (int(q[2]) << 8) | int(q[3]), re = rs + (1 << (32 - r[1])) - 1;
 		if (lo >= rs && hi <= re) return true;
 	}
 	if (!quiet) warnf('пул %s вне непубличных диапазонов (10/8, 100.64/10, 172.16/12, 192.168/16, 198.18/15, 240/4) — он завернул бы в движок настоящий трафик к этим адресам', p);
@@ -3604,13 +3675,10 @@ function g_config() {
 			                domains: map(hn, (h) => 'full:' + h), skipFallback: true });
 	}
 	// Проба -- и в fakedns: без fakeip клиент ушёл бы мимо перехвата.
-	// Домены направлений (route_skip) в fakedns НЕ попадают: движку нужно
-	// настоящее имя, чтобы уйти в свой интерфейс или напрямую; с подставным
-	// адресом туда уходил 198.18.x (аудит 0.4.3, В1). Клиент такой домен
-	// получает настоящим адресом, перехват его всё равно берёт по правилу
-	// tproxy, а имя восстанавливает sniffing (tls/http/quic).
+	// Направления тоже требуют FakeDNS: в режиме списков реальный IP
+	// может пройти мимо tproxy. Исключаем их только из общего правила VPN.
 	push(servers, { address: 'fakedns', skipFallback: true,
-	                domains: [ { __bw_list: G.merged, pfx: 'domain:', skip: G.route_skip }, 'full:' + G.probe ] });
+	                domains: [ { __bw_list: G.merged, pfx: 'domain:' }, 'full:' + G.probe ] });
 	let dns = {};
 	if (G.dns_hosts) dns.hosts = G.dns_hosts;
 	dns.servers = servers;
@@ -4029,7 +4097,7 @@ function cmd_gen() {
 // и `run -test`, probe -- одно соединение через ноду. Боевой конфиг, nft и
 // dnsmasq не трогаются -- можно на работающем роутере.
 
-const PR_CHECK = '/var/run/byway-check.json';
+const PR_CHECK = getenv('BW_CHECK');
 const PR_CFG = '/var/run/byway-probe.json';
 const PR_LOG = '/var/run/byway-probe.log';
 const PR_OUT = '/var/run/byway-probe.out';
@@ -4483,7 +4551,10 @@ function cmd_status(arg) {
 				print(_t('ВНИМАНИЕ    доступ к списку ЗАКРЫТ: туннеля нет, так велит «не пускать мимо VPN»\n'));
 		}
 	}
-	if (arg == '--short') return;
+	if (arg == '--short') {
+		print(st_xray_pid() !== '' ? _t('service\tok\tработает\n') : _t('service\tfail\tне запущена\n'));
+		return;
+	}
 
 	let x = xray_bin();
 	let vf = split(split(run([ x, 'version' ]).out, '\n')[0], ' ');
@@ -4646,20 +4717,18 @@ function cmd_health() {
 	let lp = u('local_proxy_port');
 	if (!g_port_ok(lp)) lp = '1603';
 	let probe = getenv('BW_PROBE');
-	// 1. Служба. Молодой процесс -- warn: Xray поднимается ~15 с. Отличает
-	// слепок applied (service_started пишет его раз за запуск): процесс молод,
-	// слепок стар -- круг падений, это отказ.
+	// Возраст процесса смягчает только неудачные сетевые проверки.
 	let p = st_xray_pid();
 	if (p === '') {
 		print(_t('service\tfail\tне запущена\n'));
-		print(_t('vpn\tfail\tпроверять нечем\n'));
-		print(_t('tunnel\tfail\tпроверять нечем\n'));
-		print(_t('dns\tfail\tпроверять нечем\n'));
+		print(_t('vpn\twarn\tпроверка недоступна\n'));
+		print(_t('tunnel\twarn\tпроверка недоступна\n'));
+		print(_t('dns\twarn\tпроверка недоступна\n'));
 		return;
 	}
 	let ap = fs.stat('/var/run/byway.applied');
 	HL_YOUNG = st_age(p) < 25 && ap != null && ap.mtime >= time() - 60;
-	print(HL_YOUNG ? _t('service\twarn\tзапускается\n') : _t('service\tok\tработает\n'));
+	print(_t('service\tok\tработает\n'));
 
 	// 2. Доступность VPN: время TCP-соединения до ноды (ICMP может быть закрыт).
 	if (u('conn_mode') == 'urltest') {
@@ -4668,8 +4737,8 @@ function cmd_health() {
 		let N = hl_key('');
 		if (N == null) {
 			print(_t('vpn\tfail\tссылка не разобрана\n'));
-			print(_t('tunnel\tfail\tпроверять нечем\n'));
-			print(_t('dns\tfail\tпроверять нечем\n'));
+			print(_t('tunnel\twarn\tпроверка недоступна\n'));
+			print(_t('dns\twarn\tпроверка недоступна\n'));
 			return;
 		}
 		if (N.PROTO == 'raw') {
@@ -4782,6 +4851,20 @@ function sa_domains() {
 	return r;
 }
 
+// При IPv6 один домен может иметь два адреса в разных пулах.
+function sa_in_pool(a, pool, pool6) {
+	if (index(a, ':') < 0) return st_in_pool(a, pool);
+	if (!pool6) return false;
+	let ip = iptoarr(a), net = iptoarr(pool6[0]), bits = int(pool6[1]);
+	if (length(ip) != 16 || length(net) != 16) return false;
+	for (let i = 0; bits > 0; i++) {
+		let shift = bits < 8 ? 8 - bits : 0;
+		if ((ip[i] >> shift) != (net[i] >> shift)) return false;
+		bits -= 8;
+	}
+	return true;
+}
+
 // Карта адрес -> домен через FakeDNS, порциями; привязана к PID.
 function sa_map(pid, oldpid) {
 	let fresh = oldpid != pid;
@@ -4790,12 +4873,14 @@ function sa_map(pid, oldpid) {
 	pos = (pos === '' || ltrim(pos, '0123456789') !== '') ? 0 : int(pos);
 	let doms = sa_domains(), n = length(doms);
 	if (!fresh && pos >= n) return;
+	let pool6 = pl_v6on() ? split(g_pool6(G_POOL6_DEF), '/') : null;
 	let pool = st_pool(), dns = g_dns_listen(false), add = '';
 	for (let i = pos; i < n && i < pos + SA_STEP; i++)
 		for (let l in split(run([ 'nslookup', doms[i], dns ]).out, '\n'))
 			if (substr(l, 0, 8) == 'Address:') {
 				let a = ltrim(substr(l, 8), ' ');
-				if (st_in_pool(a, pool)) { add += a + '\t' + doms[i] + '\n'; break; }
+				if (sa_in_pool(a, pool, pool6))
+					add += a + '\t' + doms[i] + '\n';
 			}
 	if (add !== '') { let f = fs.open(SA_MAP, 'a'); if (f) { f.write(add); f.close(); } }
 	pos += SA_STEP;
@@ -4856,12 +4941,15 @@ function sa_count(lines, pid) {
 	// считались доменом (Ф9, п3-22).
 	// Карта строится порциями (SA_STEP): пока она не дошла до конца списка,
 	// адрес без имени может быть и доменом списка -- тогда «(по IP)» (н1-3).
+	let pool6 = pl_v6on() ? split(g_pool6(G_POOL6_DEF), '/') : null;
 	let pool = st_pool(), pos = trim(fs.readfile(SA_POS) ?? '');
 	let sub = (pos !== '' && ltrim(pos, '0123456789') === '' && int(pos) >= length(sa_domains())) ? '(поддомены)' : '(по IP)';
+	let counted = 0;
 	for (let l in lines) {
-		let m = match(l, /tcp:([0-9.]+):/) ?? match(l, /udp:([0-9.]+):/);
+		let m = match(l, /(tcp|udp):([0-9.]+):/) ?? match(l, /(tcp|udp):\[([0-9A-Fa-f:]+)\]:/);
 		if (!m) continue;
-		let d = name[m[1]] ?? (st_in_pool(m[1], pool) ? sub : '(подсети)');
+		counted++;
+		let d = name[m[2]] ?? (sa_in_pool(m[2], pool, pool6) ? sub : '(подсети)');
 		cnt[d] = (cnt[d] ?? 0) + 1;
 		seen[d] = today;
 	}
@@ -4878,7 +4966,7 @@ function sa_count(lines, pid) {
 	}
 	let last = split(lines[length(lines) - 1], ' ');
 	fs.writefile(SA_MARK, pid + '\n' + last[0] + ' ' + (last[1] ?? '') + '\n');
-	sayf('учтено соединений: %s, всего доменов в учёте: %s', length(lines), sa_ndom(out));
+	sayf('учтено соединений: %s, всего доменов в учёте: %s', counted, sa_ndom(out));
 }
 
 // bw_uc stat: учёт за прошедшее (cron раз в час).
@@ -6066,6 +6154,9 @@ function pl_ruleset() {
 	// одна транзакция. `elements = {  }` -- синтаксическая ошибка, набор без
 	// элементов nft принимает. Имя набора -- privnets, НЕ reserved: у nftables
 	// 1.0.2 это ключевое слово, и таблица отвергается целиком (2026-09-07).
+	// После DNAT fw4 (-100): иначе при перенаправлении внешнего DNS на роутер
+	// Xray открывает ответный UDP-сокет на LAN:53 и забирает запросы dnsmasq.
+	// Число вместо имени dstnat для nftables 1.0.2.
 	// Порядок prerouting: приватное и адреса роутера -- первым return (иначе
 	// пакет самому роутеру на порт tproxy получал метку, и гостевая зона с
 	// input REJECT переставала держать гостя), потом короткое замыкание по
@@ -6079,7 +6170,7 @@ function pl_ruleset() {
 		'\tset subnets {\n\t\ttype ipv4_addr\n\t\tflags interval\n\t\tauto-merge\n\t\t' +
 		(nets !== '' ? 'elements = { ' + nets + ' }' : '') + '\n\t}' + v6sets +
 			(devices !== '' ? pl_vpn_devices(devices) : '') + '\n' +
-		'\tchain prerouting {\n\t\ttype filter hook prerouting priority mangle; policy accept;\n' +
+		'\tchain prerouting {\n\t\ttype filter hook prerouting priority -99; policy accept;\n' +
 		(rlo ? '\t\tiif lo meta mark & ' + mark + ' != ' + mark + ' return\n' : '') + direct +
 		(rlo ? '\t\tiifname != { "lo", ' + ifl + ' } return\n' :
 		       '\t\tiifname != { ' + ifl + ' } return\n') +
@@ -6110,7 +6201,7 @@ function cmd_nftsig() {
 	let f = [ getenv('BW_LISTS') + '/subnets.lst' ];
 	for (let p in split(trim(u('preset')), /[ \t\n]+/))
 		if (p !== '') push(f, getenv('BW_PRESETS') + '/' + p + '.sub');
-	print(join('|', map([ 'fakeip_pool', 'mark', 'tproxy_port', 'interface', 'list_mode', 'block_quic', 'on_failure' ], u)), '|');
+	print(join('|', map([ 'fakeip_pool', 'mark', 'tproxy_port', 'interface', 'list_mode', 'block_quic', 'on_failure', 'router_via_vpn' ], u)), '|');
 	print(run([ 'sh', '-c', 'md5sum "$@" 2>/dev/null | cut -d" " -f1 | md5sum | cut -d" " -f1', 'sh', ...f ]).out);
 }
 
@@ -6868,6 +6959,19 @@ function up_nonet() {
 function up_tmpdir(pfx) { return trim(run([ 'mktemp', '-d', '/tmp/' + pfx + '.XXXXXX' ]).out); }
 function up_rmrf(d) { if (d) run([ 'rm', '-rf', d ]); }
 
+// Только для подписанного выпуска. Проверка номера и подписи общая для всех источников.
+function up_download(num, file, path, timeout, url, nov) {
+	let args = [ '--max-time', timeout, '-o', path ];
+	if (nt_get([ ...args, url ]) == 0) return true;
+	if (nov || getenv('NO_MIRROR') == '1' || getenv('BYWAY_NO_VERIFY') == '1') return false;
+	for (let host in [ 'dl.getbyway.ru', 'cf.getbyway.ru' ]) {
+		print(host, ' — ', file, '\n');
+		let mirror = 'https://' + host + '/byway/releases/v' + num + '/' + file;
+		if (run([ 'curl', '-fsSL', ...args, mirror ]).code == 0) return true;
+	}
+	return false;
+}
+
 // Подпись выпуска (с 0.3.0): SHA256SUMS -- суммы всех файлов архива тега -- и
 // его подпись лежат вложениями выпуска, ключ -- BW_PUBKEY. Список -- в
 // dir/SHA256SUMS. 0 -- сошлась; 1 -- проверить нечем (нет usign, подпись не
@@ -6878,8 +6982,8 @@ function up_rel_sums(num, dir) {
 		return 1;
 	}
 	let rel = 'https://github.com/' + getenv('BW_REPO') + '/releases/download/v' + num;
-	if (nt_get([ '--max-time', '30', '-o', dir + '/SHA256SUMS', rel + '/SHA256SUMS' ]) != 0 ||
-	    nt_get([ '--max-time', '30', '-o', dir + '/SHA256SUMS.sig', rel + '/SHA256SUMS.sig' ]) != 0) {
+	if (!up_download(num, 'SHA256SUMS', dir + '/SHA256SUMS', '30', rel + '/SHA256SUMS', false) ||
+	    !up_download(num, 'SHA256SUMS.sig', dir + '/SHA256SUMS.sig', '30', rel + '/SHA256SUMS.sig', false)) {
 		warnf('у выпуска %s нет подписи (SHA256SUMS.sig) либо она не скачалась', num);
 		return 1;
 	}
@@ -7300,8 +7404,8 @@ function cmd_update(...args) {
 	fs.writefile(UP_DIRF, UP_DIR);
 	let d = UP_DIR;
 	up_step(++st, total, _t('загрузка'));
-	if (nt_get([ '--max-time', '120', '-o', d + '/p.tar.gz',
-	             'https://github.com/' + getenv('BW_REPO') + '/archive/refs/tags/v' + nw + '.tar.gz' ]) != 0) {
+	if (!up_download(nw, 'byway-' + nw + '.tar.gz', d + '/p.tar.gz', '120',
+	             'https://github.com/' + getenv('BW_REPO') + '/archive/refs/tags/v' + nw + '.tar.gz', nov)) {
 		// Причину -- вслух: при тишине на 443 byway молчал минуты и говорил
 		// только «не скачалось» (Ф9, п2-17).
 		up_nonet();
@@ -7906,7 +8010,7 @@ function en_mips_nofpu() {
 // Имя файла выпуска под эту машину -- та же функция в install.sh, править
 // парой. DISTRIB_ARCH первым: uname -m на MIPS не различает порядок байтов.
 function en_asset() {
-	let m = match(fs.readfile('/etc/openwrt_release') ?? '', /\nDISTRIB_ARCH='([^']*)'/), a = m ? m[1] : '';
+	let m = match(fs.readfile('/etc/openwrt_release') ?? '', /(^|\n)DISTRIB_ARCH='([^']*)'/), a = m ? m[2] : '';
 	for (let p in [ [ 'aarch64', 'linux-arm64-v8a' ], [ 'mipsel_', 'linux-mips32le' ], [ 'mips64el_', 'linux-mips64le' ],
 	                [ 'mips64_', 'linux-mips64' ], [ 'mips_', 'linux-mips32' ], [ 'x86_64', 'linux-64' ],
 	                [ 'i386', 'linux-32' ], [ 'i486', 'linux-32' ], [ 'i686', 'linux-32' ], [ 'riscv64', 'linux-riscv64' ] ])
@@ -7926,8 +8030,7 @@ function en_ver(p) {
 	return replace(w[1] ?? '', /[^0-9.]/g, '');
 }
 
-// Номер выпуска XTLS: stable -- releases/latest, any -- самый свежий. У XTLS
-// предвыпуском помечено всё новее 26.3.27, и «latest» отдаёт мартовский.
+// stable пропускает предвыпуски, any включает их.
 function en_top(kind) {
 	let url = kind == 'stable' ? 'https://api.github.com/repos/XTLS/Xray-core/releases/latest'
 	                          : 'https://api.github.com/repos/XTLS/Xray-core/releases?per_page=1';
@@ -8703,14 +8806,34 @@ function sb_inside(url) {
 // всем в /proc/*/cmdline) -> ключи построчно. Подписки обычно base64:
 // раскодирует ucode; не раскодированное отдаётся как есть -- панель
 // раскодирует сама, если в ответе нет «://».
-// Адрес подписки для `byway sub` без довода: панель, меню и `byway key sub`
+// Адрес подписки для `byway sub` без довода: меню и `byway key sub`
 // кладут его сюда, а не в аргументы -- те видны всем в /proc/*/cmdline (н1-12).
 // /var/run -- каталог root: движок от byway подложить файл не может.
 const PS_SUB_FILE = '/var/run/byway-sub.url';
 
+function sb_keys(raw) {
+	let keys = [], bad = 0;
+	for (let l in split(raw, '\n')) {
+		l = trim(l);
+		// BOM в начале подписки: панель ключ брала, консоль теряла (Ф9, п4-68).
+		if (substr(l, 0, 3) == '\xef\xbb\xbf') l = substr(l, 3);
+		// Схема -- без учёта регистра: «VLESS://» клиенты пишут, и разбор его
+		// берёт; список схем -- тот же, что в keys.uc (включая http).
+		let m = match(l, /^([A-Za-z0-9+.-]+):\/\//);
+		if (!m || index([ 'vless', 'vmess', 'trojan', 'ss', 'socks', 'hysteria2', 'hy2', 'wireguard', 'wg', 'http' ], lc(m[1])) < 0) continue;
+		if (parse_key(l, '', '').fatal) { bad++; continue; }
+		push(keys, l);
+	}
+	return { valid: keys, bad: bad };
+}
+
 function cmd_sub() {
 	let url = getenv('BW_SUB_URL') ?? '';
-	if (url === '') { url = trim(fs.readfile(PS_SUB_FILE) ?? ''); fs.unlink(PS_SUB_FILE); }
+	let file = getenv('BW_SUB_FILE');
+	if (url === '') {
+		url = trim(fs.readfile(file ?? PS_SUB_FILE) ?? '');
+		fs.unlink(file ?? PS_SUB_FILE);
+	}
 	if (url === '') die('byway sub <адрес подписки>');
 	// Открытый HTTP правится на лету: подложенный ключ выиграл бы по задержке.
 	if (substr(url, 0, 7) == 'http://')
@@ -8766,6 +8889,11 @@ function cmd_sub() {
 	// Чужой ответ -- в терминал без управляющих знаков, кроме перевода строки и
 	// табуляции: CSI и OSC из тела подписки исполнял терминал (Ф9, п2-30, прогон 5).
 	raw = replace(raw, /[\x01-\x08\x0b-\x0c\x0e-\x1f\x7f]/g, '');
+	if (file != null) {
+		let parsed = sb_keys(raw);
+		if (!length(parsed.valid)) die('ключей в подписке не нашлось — настройки не изменены');
+		raw = join('\n', parsed.valid);
+	}
 	print(raw, '\n');
 }
 
@@ -8822,8 +8950,13 @@ function tf_devices() {
 
 // Строки файла без начинающихся со скобки: их не отличить от заголовка.
 function tf_list_body(file) {
-	for (let l in tf_lines(fs.readfile(file)))
-		if (substr(l, 0, 1) != '[') print(l, '\n');
+	let count = 0;
+	for (let l in tf_lines(fs.readfile(file))) {
+		if (substr(l, 0, 1) == '[') continue;
+		print(l, '\n');
+		if (lj_line(l) != null) count++;
+	}
+	return count;
 }
 
 // bw_uc export 0|1: тело выгрузки (1 -- без ключа).
@@ -8847,13 +8980,14 @@ function cmd_export(nokey) {
 	// Пустой строки перед заголовком нет намеренно: она попала бы в конец
 	// предыдущего списка, и приём менял бы разбивку файла.
 	let lists = getenv('BW_LISTS');
+	let routes = tf_routes(), devices = tf_devices();
 	print('[domains]\n');
-	tf_list_body(lists + '/domains.lst');
+	let domains = tf_list_body(lists + '/domains.lst');
 	print('[subnets]\n');
-	tf_list_body(lists + '/subnets.lst');
+	let subnets = tf_list_body(lists + '/subnets.lst');
 	// Направления -- своими разделами: без них трафик, разложенный по нодам,
 	// шёл бы весь в основную.
-	for (let s in tf_routes()) {
+	for (let s in routes) {
 		let n = s['.name'];
 		print('[route:', n, ']\n');
 		print('label=', s.label ?? '', '\n');
@@ -8866,7 +9000,7 @@ function cmd_export(nokey) {
 		tf_list_body(getenv('BW_ROUTES') + '/' + n + '.lst');
 	}
 	// Устройства -- своим разделом: ip, mode, enabled.
-	for (let s in tf_devices()) {
+	for (let s in devices) {
 		let n = s['.name'];
 		print('[device:', n, ']\n');
 		print('ip=', s.ip ?? '', '\n');
@@ -8875,9 +9009,9 @@ function cmd_export(nokey) {
 	}
 	// Хвост с числами: обрезанный файл принимался за полный, и списки
 	// заменялись частично (аудит 0.4.3). По числам приём видит потерю.
-	print('# конец выгрузки: domains=', lj_count(lists + '/domains.lst'),
-	      ' subnets=', lj_count(lists + '/subnets.lst'),
-	      ' routes=', length(tf_routes()), ' devices=', length(tf_devices()), '\n');
+	print('# конец выгрузки: domains=', domains,
+	      ' subnets=', subnets,
+	      ' routes=', length(routes), ' devices=', length(devices), '\n');
 }
 
 // Копия до правки: конфиг (с ключом -- 600 в каталоге 700) и списки. Ради
@@ -9000,8 +9134,6 @@ function cmd_import(src, nokey) {
 	for (let l in split(text, '\n')) if (index(l, TF_END) == 0) foot = l;
 	if (foot == null) warn('в выгрузке нет строки «конец выгрузки» — файл мог обрезаться; принято то, что есть');
 	let lists = getenv('BW_LISTS'), routes = getenv('BW_ROUTES');
-	let bak = lists + '/before-import', pending = bak + '/.pending';
-	if (fs.stat(pending) || !tf_backup(bak) || !put_file(pending, '', 0600)) die('на флеше нет места на копию для отката — настройки из файла не приняты, прежние на месте');
 	// Выгрузка с ключом разбирается в памяти, не во временный каталог.
 	let S = tf_parse(text);
 	if (foot != null) {
@@ -9010,12 +9142,16 @@ function cmd_import(src, nokey) {
 			let e = index(f, '=');
 			if (e > 0) want[substr(f, 0, e)] = int(substr(f, e + 1));
 		}
-		for (let k in [ 'routes', 'devices' ]) {
-			let got = k == 'routes' ? length(S.routes ?? []) : length(S.devices ?? []);
+		for (let k in [ 'domains', 'subnets', 'routes', 'devices' ]) {
+			let got = 0;
+			if (k == 'routes' || k == 'devices') got = length(S[k]);
+			else for (let l in S[k] ?? []) if (lj_line(l) != null) got++;
 			if (want[k] != null && want[k] != got)
-				warnf('выгрузка короче, чем записано в конце (%s: %s из %s) — принято частично', k, got, want[k]);
+				dief('число записей в разделе %s не совпало с выгрузкой (%s из %s) — импорт отменён', k, got, want[k]);
 		}
 	}
+	let bak = lists + '/before-import', pending = bak + '/.pending';
+	if (fs.stat(pending) || !tf_backup(bak) || !put_file(pending, '', 0600)) die('на флеше нет места на копию для отката — настройки из файла не приняты, прежние на месте');
 	// Файлы списков -- сперва все во временные рядом, потом разом на место:
 	// обрезанный нехваткой места не встаёт вместо рабочего (Ф9, п2-4).
 	let c = cursor(), n = 0, skip = '', W = {}, kready = false;
@@ -9150,7 +9286,8 @@ function cmd_clear(what) {
 		let acc = getenv('BW_ACCESS');
 		if (fs.stat(acc)) fs.writefile(acc, '');
 		fs.unlink(dir + '/fakemap.pos');
-		fs.unlink(dir + '/statmark');
+		// Журнал пуст. Новые строки при том же PID считаем с начала.
+		fs.writefile(SA_MARK, st_xray_pid() + '\n');
 	}
 	if (what == 'log') say('журнал состояния очищен');
 	else if (what == 'stat') say('статистика использования очищена');
@@ -10102,7 +10239,7 @@ function cmd_add(...args) {
 	if (!length(items)) die('что добавить: byway add youtube.com instagram.com 91.108.4.0/22; список со ввода: byway add -');
 	let cur = { domains: c_read('domains'), subnets: c_read('subnets') }, n = 0, bad = 0, add = { domains: [], subnets: [] };
 	let seen = { domains: {}, subnets: {} };
-	for (let k in keys(cur)) for (let l in cur[k]) seen[k][l] = true;
+	for (let k in keys(cur)) for (let l in cur[k]) seen[k][c_host(l)] = true;
 	for (let raw in items) {
 		let l = c_host(raw), k = c_kind(l);
 		if (lj_entry(l, k == 'domains', '') == null) { print('  ', C_BAD, '✗', C_0, ' ', _f('не похоже ни на сайт, ни на подсеть: %s', raw), '\n'); bad++; continue; }
@@ -10129,9 +10266,9 @@ function cmd_del(...args) {
 	let cur = { domains: c_read('domains'), subnets: c_read('subnets') }, n = 0;
 	for (let raw in items) {
 		let l = c_host(raw), k = c_kind(l);
-		if (index(cur[k], l) < 0) { print('  ', C_DIM, '=', C_0, ' ', _f('нет в своих списках: %s', l), '\n'); continue; }
 		let keep = [];
-		for (let x in cur[k]) if (x != l) push(keep, x);
+		for (let x in cur[k]) if (c_host(x) != l) push(keep, x);
+		if (length(keep) == length(cur[k])) { print('  ', C_DIM, '=', C_0, ' ', _f('нет в своих списках: %s', l), '\n'); continue; }
 		cur[k] = keep;
 		print('  ', C_WARN, '−', C_0, ' ', l, '\n');
 		n++;
@@ -10337,18 +10474,7 @@ function c_key_sub(url) {
 	if (r.code != 0) { print(shown, '\n'); die('подписка не принята — настройки не изменены'); }
 	// Каждый ключ -- через разбор, как `byway key`: негодный первым вставал
 	// активным, и туннель ложился (Ф9, п1-14).
-	let keys = [], bad = 0;
-	for (let l in split(r.out, '\n')) {
-		l = trim(l);
-		// BOM в начале подписки: панель ключ брала, консоль теряла (Ф9, п4-68).
-		if (substr(l, 0, 3) == '\xef\xbb\xbf') l = substr(l, 3);
-		// Схема -- без учёта регистра: «VLESS://» клиенты пишут, и разбор его
-		// берёт; список схем -- тот же, что в keys.uc (включая http).
-		let m = match(l, /^([A-Za-z0-9+.-]+):\/\//);
-		if (!m || index([ 'vless', 'vmess', 'trojan', 'ss', 'socks', 'hysteria2', 'hy2', 'wireguard', 'wg', 'http' ], lc(m[1])) < 0) continue;
-		if (parse_key(l, '', '').fatal) { bad++; continue; }
-		push(keys, l);
-	}
+	let parsed = sb_keys(r.out), keys = parsed.valid, bad = parsed.bad;
 	if (bad) warnf('ключей не разобрано и пропущено: %s', bad);
 	if (!length(keys)) { print(shown, '\n'); die('ключей в подписке не нашлось — настройки не изменены'); }
 	// Активный -- прежний; сервис сменил ему имя (#метка) -- тот же по

@@ -64,13 +64,23 @@ cmd_job() {
         # Под set -e упавшая команда обрывала бы обёртку: ни «== конец», ни
         # снятого PID (Ф9, п4-51). Код ловится if-ом.
         shift
+        # Родитель должен передать замок до того, как работник его снимет.
+        # При прямом запуске job run родителя и замка нет.
+        _tries=3
+        while [ -d "$JOBLCK" ]; do
+            _owner=$(cat "$JOBLCK/pid" 2>/dev/null || true)
+            [ "$_owner" != "$$" ] || break
+            [ -z "$_owner" ] || [ "$_owner" = "$PPID" ] || return 1
+            [ "$_tries" -gt 0 ] || return 1
+            _tries=$((_tries - 1))
+            sleep 1
+        done
         _jr=0
         {
             case "$1" in
               restart|reload) if /etc/init.d/byway "$1" 2>&1; then :; else _jr=$?; fi ;;
               # Скачать -- ещё не применить: файлы в работу переносит reload.
-              presets) if "$0" presets 2>&1; then :; else _jr=$?; fi
-                       /etc/init.d/byway reload 2>&1 || true ;;
+              presets) "$0" presets 2>&1 && /etc/init.d/byway reload 2>&1 || _jr=$? ;;
               *) if "$0" "$@" 2>&1; then :; else _jr=$?; fi ;;
             esac
             printf '\n== %s\n' "$(_t конец)"
@@ -83,11 +93,11 @@ cmd_job() {
         sed "s/$(printf '\033')\[[0-9;]*m//g" "$JOBLOG" 2>/dev/null || true
         # Код 3 -- «ещё идёт»: панель судит по коду, а не по тексту. Конец --
         # 0, если задача удалась, иначе 1.
-        if [ -f "$JOBPID" ] && kill -0 "$(cat "$JOBPID" 2>/dev/null)" 2>/dev/null; then
+        if [ -d "$JOBLCK" ] && kill -0 "$(cat "$JOBLCK/pid" 2>/dev/null)" 2>/dev/null; then
             printf '%s\n' "$(_t '… идёт')"
             return 3
         fi
-        [ "$(cat "$JOBRC" 2>/dev/null || echo 0)" = 0 ] || return 1
+        [ "$(cat "$JOBRC" 2>/dev/null || echo 1)" = 0 ] || return 1
         ;;
       *) die "byway job update|engine [ВЕРСИЯ]|probe [ССЫЛКА|--all]|gen|presets|restart|reload|import [--no-key]|log" ;;
     esac

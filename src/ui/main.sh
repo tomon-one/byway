@@ -34,6 +34,7 @@ case "${1:-}" in
   probe) shift; cmd_probe "$@" ;;
   check)  shift; cmd_check "$@" ;;
   sub)    shift; cmd_sub "$@" ;;
+  sub-panel) cmd_sub_panel "$2" "$3" ;;
   presets) cmd_presets ;;
   health) cmd_health ;;
   doctor) shift; cmd_doctor "$@" ;;

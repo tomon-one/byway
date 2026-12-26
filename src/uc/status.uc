@@ -236,7 +236,10 @@ function cmd_status(arg) {
 				print(_t('ВНИМАНИЕ    доступ к списку ЗАКРЫТ: туннеля нет, так велит «не пускать мимо VPN»\n'));
 		}
 	}
-	if (arg == '--short') return;
+	if (arg == '--short') {
+		print(st_xray_pid() !== '' ? _t('service\tok\tработает\n') : _t('service\tfail\tне запущена\n'));
+		return;
+	}
 
 	let x = xray_bin();
 	let vf = split(split(run([ x, 'version' ]).out, '\n')[0], ' ');
@@ -399,20 +402,18 @@ function cmd_health() {
 	let lp = u('local_proxy_port');
 	if (!g_port_ok(lp)) lp = '1603';
 	let probe = getenv('BW_PROBE');
-	// 1. Служба. Молодой процесс -- warn: Xray поднимается ~15 с. Отличает
-	// слепок applied (service_started пишет его раз за запуск): процесс молод,
-	// слепок стар -- круг падений, это отказ.
+	// Возраст процесса смягчает только неудачные сетевые проверки.
 	let p = st_xray_pid();
 	if (p === '') {
 		print(_t('service\tfail\tне запущена\n'));
-		print(_t('vpn\tfail\tпроверять нечем\n'));
-		print(_t('tunnel\tfail\tпроверять нечем\n'));
-		print(_t('dns\tfail\tпроверять нечем\n'));
+		print(_t('vpn\twarn\tпроверка недоступна\n'));
+		print(_t('tunnel\twarn\tпроверка недоступна\n'));
+		print(_t('dns\twarn\tпроверка недоступна\n'));
 		return;
 	}
 	let ap = fs.stat('/var/run/byway.applied');
 	HL_YOUNG = st_age(p) < 25 && ap != null && ap.mtime >= time() - 60;
-	print(HL_YOUNG ? _t('service\twarn\tзапускается\n') : _t('service\tok\tработает\n'));
+	print(_t('service\tok\tработает\n'));
 
 	// 2. Доступность VPN: время TCP-соединения до ноды (ICMP может быть закрыт).
 	if (u('conn_mode') == 'urltest') {
@@ -421,8 +422,8 @@ function cmd_health() {
 		let N = hl_key('');
 		if (N == null) {
 			print(_t('vpn\tfail\tссылка не разобрана\n'));
-			print(_t('tunnel\tfail\tпроверять нечем\n'));
-			print(_t('dns\tfail\tпроверять нечем\n'));
+			print(_t('tunnel\twarn\tпроверка недоступна\n'));
+			print(_t('dns\twarn\tпроверка недоступна\n'));
 			return;
 		}
 		if (N.PROTO == 'raw') {

@@ -33,7 +33,6 @@ cmd_gen() {
     BW_BADLIST=$BADLIST BW_ACCESS=$ACCESS BW_PROBE=$PROBE_DOMAIN \
     BW_SELFMARK=$_gm \
         bw_uc gen || _grc=$?
-    rm -rf "$_lock" 2>/dev/null || true
     [ "$_grc" = 0 ] || exit "$_grc"
 }
 

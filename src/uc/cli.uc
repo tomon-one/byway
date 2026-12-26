@@ -466,7 +466,7 @@ function cmd_add(...args) {
 	if (!length(items)) die('что добавить: byway add youtube.com instagram.com 91.108.4.0/22; список со ввода: byway add -');
 	let cur = { domains: c_read('domains'), subnets: c_read('subnets') }, n = 0, bad = 0, add = { domains: [], subnets: [] };
 	let seen = { domains: {}, subnets: {} };
-	for (let k in keys(cur)) for (let l in cur[k]) seen[k][l] = true;
+	for (let k in keys(cur)) for (let l in cur[k]) seen[k][c_host(l)] = true;
 	for (let raw in items) {
 		let l = c_host(raw), k = c_kind(l);
 		if (lj_entry(l, k == 'domains', '') == null) { print('  ', C_BAD, '✗', C_0, ' ', _f('не похоже ни на сайт, ни на подсеть: %s', raw), '\n'); bad++; continue; }
@@ -493,9 +493,9 @@ function cmd_del(...args) {
 	let cur = { domains: c_read('domains'), subnets: c_read('subnets') }, n = 0;
 	for (let raw in items) {
 		let l = c_host(raw), k = c_kind(l);
-		if (index(cur[k], l) < 0) { print('  ', C_DIM, '=', C_0, ' ', _f('нет в своих списках: %s', l), '\n'); continue; }
 		let keep = [];
-		for (let x in cur[k]) if (x != l) push(keep, x);
+		for (let x in cur[k]) if (c_host(x) != l) push(keep, x);
+		if (length(keep) == length(cur[k])) { print('  ', C_DIM, '=', C_0, ' ', _f('нет в своих списках: %s', l), '\n'); continue; }
 		cur[k] = keep;
 		print('  ', C_WARN, '−', C_0, ' ', l, '\n');
 		n++;
@@ -701,18 +701,7 @@ function c_key_sub(url) {
 	if (r.code != 0) { print(shown, '\n'); die('подписка не принята — настройки не изменены'); }
 	// Каждый ключ -- через разбор, как `byway key`: негодный первым вставал
 	// активным, и туннель ложился (Ф9, п1-14).
-	let keys = [], bad = 0;
-	for (let l in split(r.out, '\n')) {
-		l = trim(l);
-		// BOM в начале подписки: панель ключ брала, консоль теряла (Ф9, п4-68).
-		if (substr(l, 0, 3) == '\xef\xbb\xbf') l = substr(l, 3);
-		// Схема -- без учёта регистра: «VLESS://» клиенты пишут, и разбор его
-		// берёт; список схем -- тот же, что в keys.uc (включая http).
-		let m = match(l, /^([A-Za-z0-9+.-]+):\/\//);
-		if (!m || index([ 'vless', 'vmess', 'trojan', 'ss', 'socks', 'hysteria2', 'hy2', 'wireguard', 'wg', 'http' ], lc(m[1])) < 0) continue;
-		if (parse_key(l, '', '').fatal) { bad++; continue; }
-		push(keys, l);
-	}
+	let parsed = sb_keys(r.out), keys = parsed.valid, bad = parsed.bad;
 	if (bad) warnf('ключей не разобрано и пропущено: %s', bad);
 	if (!length(keys)) { print(shown, '\n'); die('ключей в подписке не нашлось — настройки не изменены'); }
 	// Активный -- прежний; сервис сменил ему имя (#метка) -- тот же по

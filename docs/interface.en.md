@@ -1,47 +1,30 @@
-# Exit into an existing interface (WireGuard, AmneziaWG, OpenVPN)
+# Routing through WireGuard, AmneziaWG or OpenVPN
 
-A route can send its list not into a key, but into an already-up tunnel
-interface: WireGuard, AmneziaWG, OpenVPN, OpenConnect — anything whose network
-node is visible in `/sys/class/net`. byway only routes traffic into the
-interface; it does not install, configure or update the tunnel itself.
+*[Русская версия](interface.md)*
 
-## What byway does
+byway can send traffic for a separate list of domains and subnets through
+an existing tunnel. WireGuard, AmneziaWG, OpenVPN and OpenConnect all work
+when the tunnel exposes a network interface under `/sys/class/net`.
 
-- The route list (domains and subnets) goes into a separate `freedom` outbound
-  bound to the interface (`sockopt.interface`). DNS and the placeholder
-  addresses work as in a normal tunnel.
-- If the interface is missing or down, the build warns but still installs the
-  rule: the interface may come up later, and then the route works without a
-  rebuild. `byway doctor` shows the same with a hint.
+## Setup
 
-## What byway does NOT do
+1. Configure and start the tunnel in OpenWrt. Run `ip link show` to find
+   the network device. The device name in Linux may differ from the
+   interface name in OpenWrt.
+2. For WireGuard or AmneziaWG, set the peer's `AllowedIPs` to the addresses
+   it should carry. Use `0.0.0.0/0` to allow any IPv4 destination. This
+   setup works with “Route Allowed IPs” disabled. Enabling it with
+   `0.0.0.0/0` may add a default route for the entire router.
+3. Open Services → Byway → Lists. Under “Per-key routes”, add a route,
+   set “Exit” to “Interface” and enter the device name, such as `wg0`
+   or `awg0`. Use up to 15 letters (A–Z), digits, dots, underscores or
+   hyphens.
+4. Add the route's domains and subnets, then click “Save & Apply”.
+   If the route fails, run `byway doctor` and check the
+   [troubleshooting guide](troubleshooting.en.md#a-route-into-an-interface-does-not-work).
 
-- It does not install the tunnel packages. AmneziaWG is not in the official
-  OpenWrt feeds: packages for a specific version and kernel come from a
-  third-party builder (for example awg-openwrt) and are reinstalled after every
-  OpenWrt upgrade.
-- It does not configure WireGuard/AWG `AllowedIPs`. byway binds the socket to
-  the device; which addresses the peer actually carries is up to the tunnel.
-  For "everything through this route", the peer config needs `AllowedIPs = 0.0.0.0/0`.
-  The "Route Allowed IPs" checkbox (a route in the main table) is not needed:
-  byway works without it, and enabling it would send all router traffic into
-  the tunnel.
-
-## How to prepare the interface
-
-1. Bring the tunnel up the usual way: for WireGuard — `proto wireguard` under
-   Network → Interfaces; for AmneziaWG — the packages above and `proto amneziawg`.
-2. Make sure the node is up: `ip link show wg0` and
-   `ubus call network.interface.wg0 status`; in the peer — `AllowedIPs 0.0.0.0/0`.
-3. On the Lists → Routes tab, choose Exit → Interface and type the node name
-   (for example `wg0` or `awg0`).
-4. Save & Apply, then `byway status` and `byway doctor`.
-
-## Limits
-
-- The interface name is Latin letters, digits, dot and hyphen, up to 15
-  characters.
-- byway does not know where the interface actually exits: country, server and
-  reliability are up to the tunnel.
-- If the interface goes down, the route stops working; the rest of the home
-  traffic flows as usual.
+byway uses an Xray `freedom` outbound with `sockopt.interface` to bind
+outgoing connections to the device. Placeholder DNS addresses work the
+same way as with a key. If the interface is missing or down, byway warns
+you and keeps the routing rule. The route can take effect as soon as the
+interface is available, without rebuilding the byway configuration.

@@ -64,6 +64,20 @@ function sa_domains() {
 	return r;
 }
 
+// При IPv6 один домен может иметь два адреса в разных пулах.
+function sa_in_pool(a, pool, pool6) {
+	if (index(a, ':') < 0) return st_in_pool(a, pool);
+	if (!pool6) return false;
+	let ip = iptoarr(a), net = iptoarr(pool6[0]), bits = int(pool6[1]);
+	if (length(ip) != 16 || length(net) != 16) return false;
+	for (let i = 0; bits > 0; i++) {
+		let shift = bits < 8 ? 8 - bits : 0;
+		if ((ip[i] >> shift) != (net[i] >> shift)) return false;
+		bits -= 8;
+	}
+	return true;
+}
+
 // Карта адрес -> домен через FakeDNS, порциями; привязана к PID.
 function sa_map(pid, oldpid) {
 	let fresh = oldpid != pid;
@@ -72,12 +86,14 @@ function sa_map(pid, oldpid) {
 	pos = (pos === '' || ltrim(pos, '0123456789') !== '') ? 0 : int(pos);
 	let doms = sa_domains(), n = length(doms);
 	if (!fresh && pos >= n) return;
+	let pool6 = pl_v6on() ? split(g_pool6(G_POOL6_DEF), '/') : null;
 	let pool = st_pool(), dns = g_dns_listen(false), add = '';
 	for (let i = pos; i < n && i < pos + SA_STEP; i++)
 		for (let l in split(run([ 'nslookup', doms[i], dns ]).out, '\n'))
 			if (substr(l, 0, 8) == 'Address:') {
 				let a = ltrim(substr(l, 8), ' ');
-				if (st_in_pool(a, pool)) { add += a + '\t' + doms[i] + '\n'; break; }
+				if (sa_in_pool(a, pool, pool6))
+					add += a + '\t' + doms[i] + '\n';
 			}
 	if (add !== '') { let f = fs.open(SA_MAP, 'a'); if (f) { f.write(add); f.close(); } }
 	pos += SA_STEP;
@@ -138,12 +154,15 @@ function sa_count(lines, pid) {
 	// считались доменом (Ф9, п3-22).
 	// Карта строится порциями (SA_STEP): пока она не дошла до конца списка,
 	// адрес без имени может быть и доменом списка -- тогда «(по IP)» (н1-3).
+	let pool6 = pl_v6on() ? split(g_pool6(G_POOL6_DEF), '/') : null;
 	let pool = st_pool(), pos = trim(fs.readfile(SA_POS) ?? '');
 	let sub = (pos !== '' && ltrim(pos, '0123456789') === '' && int(pos) >= length(sa_domains())) ? '(поддомены)' : '(по IP)';
+	let counted = 0;
 	for (let l in lines) {
-		let m = match(l, /tcp:([0-9.]+):/) ?? match(l, /udp:([0-9.]+):/);
+		let m = match(l, /(tcp|udp):([0-9.]+):/) ?? match(l, /(tcp|udp):\[([0-9A-Fa-f:]+)\]:/);
 		if (!m) continue;
-		let d = name[m[1]] ?? (st_in_pool(m[1], pool) ? sub : '(подсети)');
+		counted++;
+		let d = name[m[2]] ?? (sa_in_pool(m[2], pool, pool6) ? sub : '(подсети)');
 		cnt[d] = (cnt[d] ?? 0) + 1;
 		seen[d] = today;
 	}
@@ -160,7 +179,7 @@ function sa_count(lines, pid) {
 	}
 	let last = split(lines[length(lines) - 1], ' ');
 	fs.writefile(SA_MARK, pid + '\n' + last[0] + ' ' + (last[1] ?? '') + '\n');
-	sayf('учтено соединений: %s, всего доменов в учёте: %s', length(lines), sa_ndom(out));
+	sayf('учтено соединений: %s, всего доменов в учёте: %s', counted, sa_ndom(out));
 }
 
 // bw_uc stat: учёт за прошедшее (cron раз в час).

@@ -51,8 +51,13 @@ function tf_devices() {
 
 // Строки файла без начинающихся со скобки: их не отличить от заголовка.
 function tf_list_body(file) {
-	for (let l in tf_lines(fs.readfile(file)))
-		if (substr(l, 0, 1) != '[') print(l, '\n');
+	let count = 0;
+	for (let l in tf_lines(fs.readfile(file))) {
+		if (substr(l, 0, 1) == '[') continue;
+		print(l, '\n');
+		if (lj_line(l) != null) count++;
+	}
+	return count;
 }
 
 // bw_uc export 0|1: тело выгрузки (1 -- без ключа).
@@ -76,13 +81,14 @@ function cmd_export(nokey) {
 	// Пустой строки перед заголовком нет намеренно: она попала бы в конец
 	// предыдущего списка, и приём менял бы разбивку файла.
 	let lists = getenv('BW_LISTS');
+	let routes = tf_routes(), devices = tf_devices();
 	print('[domains]\n');
-	tf_list_body(lists + '/domains.lst');
+	let domains = tf_list_body(lists + '/domains.lst');
 	print('[subnets]\n');
-	tf_list_body(lists + '/subnets.lst');
+	let subnets = tf_list_body(lists + '/subnets.lst');
 	// Направления -- своими разделами: без них трафик, разложенный по нодам,
 	// шёл бы весь в основную.
-	for (let s in tf_routes()) {
+	for (let s in routes) {
 		let n = s['.name'];
 		print('[route:', n, ']\n');
 		print('label=', s.label ?? '', '\n');
@@ -95,7 +101,7 @@ function cmd_export(nokey) {
 		tf_list_body(getenv('BW_ROUTES') + '/' + n + '.lst');
 	}
 	// Устройства -- своим разделом: ip, mode, enabled.
-	for (let s in tf_devices()) {
+	for (let s in devices) {
 		let n = s['.name'];
 		print('[device:', n, ']\n');
 		print('ip=', s.ip ?? '', '\n');
@@ -104,9 +110,9 @@ function cmd_export(nokey) {
 	}
 	// Хвост с числами: обрезанный файл принимался за полный, и списки
 	// заменялись частично (аудит 0.4.3). По числам приём видит потерю.
-	print('# конец выгрузки: domains=', lj_count(lists + '/domains.lst'),
-	      ' subnets=', lj_count(lists + '/subnets.lst'),
-	      ' routes=', length(tf_routes()), ' devices=', length(tf_devices()), '\n');
+	print('# конец выгрузки: domains=', domains,
+	      ' subnets=', subnets,
+	      ' routes=', length(routes), ' devices=', length(devices), '\n');
 }
 
 // Копия до правки: конфиг (с ключом -- 600 в каталоге 700) и списки. Ради
@@ -229,8 +235,6 @@ function cmd_import(src, nokey) {
 	for (let l in split(text, '\n')) if (index(l, TF_END) == 0) foot = l;
 	if (foot == null) warn('в выгрузке нет строки «конец выгрузки» — файл мог обрезаться; принято то, что есть');
 	let lists = getenv('BW_LISTS'), routes = getenv('BW_ROUTES');
-	let bak = lists + '/before-import', pending = bak + '/.pending';
-	if (fs.stat(pending) || !tf_backup(bak) || !put_file(pending, '', 0600)) die('на флеше нет места на копию для отката — настройки из файла не приняты, прежние на месте');
 	// Выгрузка с ключом разбирается в памяти, не во временный каталог.
 	let S = tf_parse(text);
 	if (foot != null) {
@@ -239,12 +243,16 @@ function cmd_import(src, nokey) {
 			let e = index(f, '=');
 			if (e > 0) want[substr(f, 0, e)] = int(substr(f, e + 1));
 		}
-		for (let k in [ 'routes', 'devices' ]) {
-			let got = k == 'routes' ? length(S.routes ?? []) : length(S.devices ?? []);
+		for (let k in [ 'domains', 'subnets', 'routes', 'devices' ]) {
+			let got = 0;
+			if (k == 'routes' || k == 'devices') got = length(S[k]);
+			else for (let l in S[k] ?? []) if (lj_line(l) != null) got++;
 			if (want[k] != null && want[k] != got)
-				warnf('выгрузка короче, чем записано в конце (%s: %s из %s) — принято частично', k, got, want[k]);
+				dief('число записей в разделе %s не совпало с выгрузкой (%s из %s) — импорт отменён', k, got, want[k]);
 		}
 	}
+	let bak = lists + '/before-import', pending = bak + '/.pending';
+	if (fs.stat(pending) || !tf_backup(bak) || !put_file(pending, '', 0600)) die('на флеше нет места на копию для отката — настройки из файла не приняты, прежние на месте');
 	// Файлы списков -- сперва все во временные рядом, потом разом на место:
 	// обрезанный нехваткой места не встаёт вместо рабочего (Ф9, п2-4).
 	let c = cursor(), n = 0, skip = '', W = {}, kready = false;
@@ -379,7 +387,8 @@ function cmd_clear(what) {
 		let acc = getenv('BW_ACCESS');
 		if (fs.stat(acc)) fs.writefile(acc, '');
 		fs.unlink(dir + '/fakemap.pos');
-		fs.unlink(dir + '/statmark');
+		// Журнал пуст. Новые строки при том же PID считаем с начала.
+		fs.writefile(SA_MARK, st_xray_pid() + '\n');
 	}
 	if (what == 'log') say('журнал состояния очищен');
 	else if (what == 'stat') say('статистика использования очищена');

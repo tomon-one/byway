@@ -107,7 +107,7 @@ function writeList(path, previous, value) {
 
 function fileField(s, key, title, hint, content, path) {
 	var big = content === null;
-	var o = s.option(form.TextValue, key, title, big ?
+	var o = s.option(form.TextValue, key, title + (big ? '?' : count(content)) + ')', big ?
 		_('Список больше, чем панель может показать, — правка консолью: byway add, byway del, byway list.') : hint);
 	o.rows = 18;
 	o.monospace = true;
@@ -117,7 +117,10 @@ function fileField(s, key, title, hint, content, path) {
 	   сделанную консолью или другой вкладкой за это время, панель затирала
 	   целиком (Ф9, п2-37). Изменился -- не пишем, говорим. */
 	o.write = function (section_id, value) {
-		return writeList(path, content, value).then(function (text) { content = text; });
+		return writeList(path, content, value).then(function (text) {
+			content = text;
+			o.title = title + count(text) + ')';
+		});
 	};
 	/* Пустое поле LuCI отдаёт не в write, а в remove -- значит «стереть
 	   список целиком» приходило сюда. Заглушка нужна только когда опция
@@ -161,19 +164,7 @@ function applyFiles() {
 		return bwui.jobRun([ 'reload' ]).then(function (rl) {
 			if (rl.code !== 0) throw rl;
 			ui.hideModal();
-			/* Успешный gen тоже бывает не молчаливым: он предупреждает о
-			   пересечении с zapret, о подозрительно широкой подсети, о
-			   выключенном mux. */
-			var warns = out.split('\n').filter(function (l) {
-				return /\[!\]/.test(l) && !/ -- (ожидание|waiting)\s*$/.test(l);
-			}).join('\n');
-			if (warns.trim())
-				ui.addNotification(null, [
-					E('p', {}, _('Применено, но byway есть что сказать:')),
-					bwui.pretty(warns.trim())
-				], 'warning');
-			else
-				ui.addNotification(null, E('p', {}, _('Применено')), 'info');
+			bwui.applyNotice(out);
 		}).catch(function () {
 			ui.hideModal();
 			ui.addNotification(null, E('p', {},
@@ -312,12 +303,12 @@ return view.extend({
 		};
 
 		fileField(s, '_domains',
-			_('Домены (') + (data[0] === null ? '?' : count(data[0])) + ')',
+			_('Домены ('),
 			_('По одному сайту на строку, без https:// и без пути: example.com. Сайт покрывает свои поддомены: example.com ловит и mail.example.com. Строки с // или # — комментарии. Русские домены — в пуникоде (xn--…). Для опытных: full: — только это имя, keyword: — часть имени, regexp: — регулярное выражение. Неправильные строки byway пропускает и называет при сборке.'),
 			data[0], DIR + 'domains.lst');
 
 		fileField(s, '_subnets',
-			_('Подсети (') + (data[1] === null ? '?' : count(data[1])) + ')',
+			_('Подсети ('),
 			_('Диапазоны IP-адресов, по одному на строку, в виде 1.2.3.0/24; одиночный адрес тоже годится. Обычно IPv4; IPv6-подсети работают при включённом IPv6. Нужны для сервисов, которые соединяются по адресам, а не по именам сайтов, — например Telegram. Слишком широкие диапазоны вредны: они уводят в VPN чужой трафик и замедляют его.'),
 			data[1], DIR + 'subnets.lst');
 
@@ -439,7 +430,10 @@ return view.extend({
 		ro.write = function (section_id, value) {
 			var option = this;
 			return writeList(DIR + 'routes/' + section_id + '.lst', this.cfgvalue(section_id), value)
-				.then(function (text) { option.cfgvalue(section_id, text); });
+				.then(function (text) {
+					option.cfgvalue(section_id, text);
+					data[2][section_id] = count(text);
+				});
 		};
 		/* Пустое поле LuCI отдаёт в remove: очистить список направления было
 		   нельзя (Ф9, п4-70). Скрытое -- не трогаем. */

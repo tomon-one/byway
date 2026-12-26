@@ -7,7 +7,7 @@
 #
 # Два способа запуска, оба рабочие:
 #   - из каталога поставки:  sh install.sh
-#   - одной строкой:         sh -c "$(wget -O - .../install.sh)"
+#   - в пустом каталоге:     wget -O install.sh .../install.sh && sh install.sh
 # Во втором случае рядом со скриптом нет ничего, и он дотягивает остальную
 # поставку сам -- с того же тега, что зашит в VER ниже.
 #
@@ -20,7 +20,7 @@
 # запуск обновляет только программу и панель.
 
 # Весь скрипт -- одной группой в фигурных скобках: оболочка разбирает её
-# целиком до исполнения. Оборванная загрузка `sh -c "$(wget …)"` без
+# целиком до исполнения. Оборванная загрузка без
 # закрывающей скобки даёт синтаксическую ошибку, а не исполненную половину.
 {
 set -e
@@ -28,7 +28,7 @@ set -e
 # Язык установщика. Словари byway лежат в /etc/byway/lang и появляются только
 # в конце установки -- а установщик человек читает ПЕРВЫМ, ещё до того как
 # что-то поставлено. Поэтому словарь здесь, внутри файла: скрипт часто
-# запускают одной строкой через wget, и рядом с ним нет вообще ничего.
+# скачивают отдельно, и рядом с ним нет вообще ничего.
 LANG_EN=0
 
 _say()  { printf '\033[1;32m[*]\033[0m %s\n' "$1"; }
@@ -60,6 +60,8 @@ dief()  { _f=$(t "$1"); shift; _die  "$(printf "$_f" "$@")"; }
 t() {
     [ "$LANG_EN" = 1 ] || { printf %s "$1"; return 0; }
     case "$1" in
+      "Загрузка — %s") printf %s "Downloading — %s" ;;
+      "Проверка выпуска — %s") printf %s "Checking release — %s" ;;
       "── Проверка окружения ──") printf %s "── Checking the environment ──" ;;
       "на флеше меньше 3 МБ — копия для отката (byway update --rollback) не сделана") printf %s "less than 3 MB free on the flash — no rollback copy made (byway update --rollback)" ;;
       "контрольная сумма выпуска (.dgst) не получена — архив отброшен") printf %s "the release checksum (.dgst) could not be fetched — archive discarded" ;;
@@ -97,7 +99,7 @@ t() {
       "нет подходящего файла выпуска для %s") printf %s "no matching release file for %s" ;;
       "на флеше свободно %s МБ, движку нужно около 25 -- ставится из пакетов OpenWrt") printf %s "%s MB free on flash, the core needs about 25 -- installing from OpenWrt packages" ;;
       "нет unzip, распаковать нечем") printf %s "no unzip, nothing to unpack with" ;;
-      "установка Xray-core %s (%s)") printf %s "installing Xray-core %s (%s)" ;;
+      "загрузка Xray-core %s (%s)") printf %s "downloading Xray-core %s (%s)" ;;
       "не скачался") printf %s "download failed" ;;
       "не распаковался") printf %s "unpacking failed" ;;
       "скачанный движок не запускается на этом железе -- ставится из пакетов OpenWrt") printf %s "the downloaded core does not run on this hardware -- installing from OpenWrt packages" ;;
@@ -109,7 +111,8 @@ t() {
       "GitHub напрямую не отвечает — его адреса запрашиваются по DoH") printf %s "GitHub does not answer directly — resolving its addresses over DoH" ;;
       "адреса получены — соединение напрямую, минуя подменённый DNS") printf %s "addresses resolved — going direct, bypassing the spoofed DNS" ;;
       "GitHub недоступен, а зеркало запрещено (NO_MIRROR=1) — с GitHub ничего не скачивается") printf %s "GitHub is unreachable and the mirror is forbidden (NO_MIRROR=1) — nothing is downloaded from GitHub" ;;
-      "GitHub недоступен ни напрямую, ни по адресам из DoH — загрузка через зеркало gh-proxy") printf %s "GitHub is unreachable both directly and via DoH addresses — downloading through the gh-proxy mirror" ;;
+      "GitHub и зеркала byway не отдали файл. Загрузка через сторонний сервис gh-proxy. Отключить зеркала можно с помощью NO_MIRROR=1.") printf %s "Release file unavailable on GitHub and the byway mirrors. Downloading via the third-party service gh-proxy. Set NO_MIRROR=1 to disable mirrors." ;;
+      "GitHub не отвечает. Резервный источник после зеркал byway — gh-proxy") printf %s "GitHub is unreachable. The last fallback after the byway mirrors is gh-proxy" ;;
       "  это СТОРОННИЙ сервер: он видит загружаемое и может подменить файлы.") printf %s "  it is a THIRD-PARTY server: it sees what is downloaded and may tamper with the files." ;;
       "  запретить: запустить заново, поставив NO_MIRROR=1 перед командой, — тогда с GitHub ничего не скачивается") printf %s "  to forbid it: run again with NO_MIRROR=1 in front of the command — then nothing is downloaded from GitHub" ;;
       "на этом процессоре сборка с GitHub не запустится: MIPS там только с аппаратной плавающей точкой, а сопроцессора здесь нет") printf %s "the GitHub build will not run on this CPU: MIPS is published hard-float only, and there is no FPU here" ;;
@@ -213,18 +216,14 @@ FATAL=0   # непоправимое: система не того поколе�
 # а не «последняя»: установщик и файлы, которые он кладёт, обязаны быть одного
 # тега, иначе панель окажется новее программы или наоборот.
 REPO=tomon-one/byway
-VER=0.4.3
+VER=0.4.4
 # Открытый ключ подписи выпусков -- тот же, что BYWAY_PUBKEY в byway.
 BYWAY_PUBKEY="RWQ9r7vQihS1LvQHytsWrPqBkUalRDrj6JBUInbi7KXlUUPHBMzFmvJl"
 # Версия движка, на которой byway проверялся целиком -- на живом роутере, с
 # поднятым туннелем и реальным трафиком. Правится вместе с выпуском: протухшая
 # «проверенная» хуже её отсутствия.
 #
-# ⚠️ Это ПРЕДВЫПУСК, и вариант «latest» его не даст. XTLS помечает
-# предвыпуском ВСЁ, что новее 26.3.27 (проверено 2026-09-06: восемь выпусков
-# подряд с pre=true), поэтому `releases/latest` отдаёт мартовский стабильный.
-# Отсюда и два разных варианта в вопросе: «самый свежий» и «стабильный» у
-# Xray -- это РАЗНЫЕ вещи, и человек должен выбирать зная это.
+# «Проверенная» определяется тестами byway, а статус выпуска задаёт XTLS.
 # Та же версия -- в byway (XRAY_TESTED, для `byway engine tested`): править парой.
 XRAY_TESTED=26.11.9
 # Суммы архивов этой версии -- те же, что в byway (scripts/pc/xray-sums.py).
@@ -250,44 +249,6 @@ OLD_NUM=""
 [ "$WAS_INSTALLED" = 1 ] &&
     OLD_NUM=$(sed -n 's/^BYWAY_NUM="\([^"]*\)"$/\1/p' /usr/local/bin/byway | head -1)
 
-# Копия прежней версии для отката (byway update --rollback). Её делает
-# cmd_update новой версии; обновление с 0.2.4 идёт под СТАРЫМ cmd_update,
-# который целиком копию не делал, -- и первый запуск движка в ujail
-# оставался без отката. Копию обновляем, когда она не та, что стоит: сверяем
-# номер версии из byway. Свежесть по времени обманывала — две установки
-# подряд оставляли prev.tgz от прошлой версии, и --rollback возвращал то же
-# самое, что уже стоит (аудит 0.4.3, В7). Список -- как у up_snapshot
-# (uc/update.uc), править парой.
-# Копия -- ~200 КБ во флеш ДО проверки места ниже: на почти полном флеше она
-# съедала остаток (Ф9, п3-46). Меньше 3 МБ -- без копии, словами.
-_pf=$(df -k /etc 2>/dev/null | awk 'NR==2 { print $4 }')
-if [ "$WAS_INSTALLED" = 1 ] && [ "${_pf:-0}" -lt 3072 ]; then
-    warn "на флеше меньше 3 МБ — копия для отката (byway update --rollback) не сделана"
-elif [ "$WAS_INSTALLED" = 1 ]; then
-    _cur=""
-    [ -f /usr/local/bin/byway ] &&
-        _cur=$(sed -n 's/^BYWAY_NUM="\([^"]*\)"$/\1/p' /usr/local/bin/byway | head -1)
-    _prev=""
-    [ -f /etc/byway/prev.tgz.ver ] && _prev=$(cat /etc/byway/prev.tgz.ver 2>/dev/null)
-    if [ ! -s /etc/byway/prev.tgz ] || [ "$_prev" != "$_cur" ]; then
-        _us=""
-        for _uf in /usr/local/bin/byway /etc/init.d/byway /usr/local/bin/byway-uninstall \
-                   /www/luci-static/resources/view/byway /www/luci-static/resources/byway \
-                   /usr/share/luci/menu.d/luci-app-byway.json \
-                   /usr/share/rpcd/acl.d/luci-app-byway.json /etc/byway/lang; do
-            [ -e "$_uf" ] && _us="$_us ${_uf#/}"
-        done
-        # shellcheck disable=SC2086
-        if tar czf /etc/byway/prev.tgz.new -C / $_us 2>/dev/null && [ -s /etc/byway/prev.tgz.new ] &&
-           mv /etc/byway/prev.tgz.new /etc/byway/prev.tgz; then
-            chmod 600 /etc/byway/prev.tgz
-            printf '%s\n' "$_cur" > /etc/byway/prev.tgz.ver
-            chmod 600 /etc/byway/prev.tgz.ver 2>/dev/null || true
-        else
-            rm -f /etc/byway/prev.tgz.new 2>/dev/null || true
-        fi
-    fi
-fi
 # Копия одного скрипта прежних версий: откатом теперь служит prev.tgz. Свежую
 # (до получаса) не трогаем: её только что сделала 0.2.4 перед автообновлением и
 # откатится по ней, если новая версия не поднимется за 150 с (Д-1). Старую
@@ -320,15 +281,26 @@ PXP=${PXP:-1603}
 # о переходе говорится вслух, и его можно запретить: NO_MIRROR=1 sh install.sh
 MIRROR=https://v4.gh-proxy.org
 
-dl() {   # аргументы curl как есть, --max-time задаёт вызывающий
-    curl -fsSL --proxy "http://127.0.0.1:$PXP" "$@" 2>/dev/null && return 0
-    # $GH_RES не в кавычках НАМЕРЕННО: это набор отдельных аргументов вида
-    # `--resolve host:443:1.2.3.4`, и разбиение по пробелам здесь и нужно.
-    # Опасности нет -- значения собираются нами из цифр, точек и имён, чужого
-    # текста в них не бывает.
-    # shellcheck disable=SC2086
-    curl -fsSL $GH_RES "$@" 2>/dev/null
+# Стадии и индикатор идут в stderr: stdout может содержать JSON,
+# контрольную сумму или код HTTP. В журнале оставляем только строки.
+net_curl() {
+    if [ -t 2 ]; then
+        curl --progress-bar "$@"
+    else
+        curl -s "$@"
+    fi
 }
+
+dl() (
+    linef "Загрузка — %s" "$1" >&2
+    shift
+    if ! command -v netstat >/dev/null || netstat -lnt 2>/dev/null | grep -q ":$PXP[[:space:]]"; then
+        net_curl -fL --proxy "http://127.0.0.1:$PXP" "$@" && return 0
+    fi
+    # GH_RES -- пары --resolve с проверенными IP.
+    # shellcheck disable=SC2086
+    net_curl -fL $GH_RES "$@"
+)
 
 # Доступен ли GitHub напрямую -- решается ОДНОЙ пробой (ленивой: при первой
 # загрузке, gh_ready), и дальше все его адреса строятся уже с учётом ответа.
@@ -353,7 +325,8 @@ doh_a() {   # 1 -- имя
     # (Ф9, п4-83).
     for _dq in "https://8.8.8.8/resolve?name=$1&type=A" \
                "https://1.1.1.1/dns-query?name=$1&type=A"; do
-        _da=$(curl -fsSL --max-time 8 -H "accept: application/dns-json" "$_dq" 2>/dev/null |
+        linef "Загрузка — %s" "DoH ($1)" >&2
+        _da=$(net_curl -fL --max-time 8 -H "accept: application/dns-json" "$_dq" |
               tr ',' '\n' | sed -n 's/.*"data":"\([0-9][0-9.]*\)".*/\1/p' | head -1)
         case "$_da" in
           [0-9]*.[0-9]*.[0-9]*.[0-9]*) printf '%s' "$_da"; return 0 ;;
@@ -410,7 +383,7 @@ gh_probe() {
     # Первые полкилобайта, а не весь файл (120 КБ): на канале медленнее
     # ~20 кБ/с проба не укладывалась в 6 с, и установка уходила на зеркало
     # при живом GitHub (Ф9, п2-16).
-    dl --max-time 6 -r 0-511 -o /dev/null \
+    dl "GitHub" --max-time 6 -r 0-511 -o /dev/null \
         "https://raw.githubusercontent.com/$REPO/refs/heads/main/install.sh" && return 0
 
     # Вторая ступень: имя не разрешается или ответ подменён -- спрашиваем
@@ -428,7 +401,7 @@ gh_probe() {
     done
     if [ -n "$_gr" ]; then
         GH_RES=$_gr
-        if dl --max-time 8 -r 0-511 -o /dev/null \
+        if dl "GitHub (DoH)" --max-time 8 -r 0-511 -o /dev/null \
               "https://raw.githubusercontent.com/$REPO/refs/heads/main/install.sh"; then
             say "адреса получены — соединение напрямую, минуя подменённый DNS"
             return 0
@@ -439,8 +412,9 @@ gh_probe() {
     # Отказ проверки сертификата (curl 60) -- чаще всего неверные часы: зеркало
     # тут не поможет, а человек не узнает причину (Ф9, п2-14, прогон 5).
     _gc=0
-    curl -fsS --max-time 6 -r 0-511 -o /dev/null \
-        "https://raw.githubusercontent.com/$REPO/refs/heads/main/install.sh" 2>/dev/null || _gc=$?
+    linef "Загрузка — %s" "GitHub (TLS)" >&2
+    net_curl -f --max-time 6 -r 0-511 -o /dev/null \
+        "https://raw.githubusercontent.com/$REPO/refs/heads/main/install.sh" || _gc=$?
     if [ "$_gc" = 60 ]; then
         warnf "сертификат GitHub не прошёл проверку: часы роутера показывают %s — если они неверны, выставить время (NTP) и запустить установку заново" "$(date '+%Y-%m-%d %H:%M')"
     fi
@@ -453,7 +427,7 @@ gh_probe() {
     }
     # Зеркало ЧУЖОЕ: публичный gh-proxy, тот же, что у Zapret-Manager. Мы его
     # не держим и не проверяем, что он отдаёт, -- поэтому говорим вслух.
-    warn "GitHub недоступен ни напрямую, ни по адресам из DoH — загрузка через зеркало gh-proxy"
+    warn "GitHub не отвечает. Резервный источник после зеркал byway — gh-proxy"
     warn "  это СТОРОННИЙ сервер: он видит загружаемое и может подменить файлы."
     warn "  запретить: запустить заново, поставив NO_MIRROR=1 перед командой, — тогда с GitHub ничего не скачивается"
     GH=$MIRROR/
@@ -471,11 +445,12 @@ http_code() {
     # печатает 000 и при отказе соединения, но возвращает ненулевой код --
     # и обе попытки печатали подряд, склеиваясь в 000404. Поймано стендом,
     # а не разбором: на глаз функция выглядела правильной.
-    _hc=$(curl -sSL -o /dev/null -w '%{http_code}' --max-time 25 \
-          --proxy "http://127.0.0.1:$PXP" "$1" 2>/dev/null || true)
+    linef "Проверка выпуска — %s" "byway v$VER" >&2
+    _hc=$(net_curl -IL -o /dev/null -w '%{http_code}' --max-time 25 \
+          --proxy "http://127.0.0.1:$PXP" "$1" || true)
     case "$_hc" in ''|000) ;; *) printf '%s' "$_hc"; return 0 ;; esac
     # shellcheck disable=SC2086
-    _hc=$(curl -sSL $GH_RES -o /dev/null -w '%{http_code}' --max-time 25 "$1" 2>/dev/null || true)
+    _hc=$(net_curl -IL $GH_RES -o /dev/null -w '%{http_code}' --max-time 25 "$1" || true)
     printf '%s' "${_hc:-000}"
 }
 
@@ -495,8 +470,8 @@ free_mb() {
 # Читаем с /dev/tty, а не со стандартного входа. Разница видна на самом
 # частом способе запуска: `wget -O - … | sh` отдаёт скрипту КАНАЛ вместо
 # клавиатуры, и read вычитал бы из него остаток самого скрипта -- вопрос
-# получил бы ответом строку кода. С /dev/tty вопросы работают и так, и через
-# `sh -c "$(wget -O - …)"`. А когда терминала нет вовсе (установка из
+# получил бы ответом строку кода. С /dev/tty вопросы работают и так, и при
+# запуске из файла. А когда терминала нет вовсе (установка из
 # другого скрипта), берём умолчание и говорим об этом вслух.
 ASK=0
 if [ -c /dev/tty ] && (: >/dev/tty) 2>/dev/null; then ASK=1; fi
@@ -582,20 +557,54 @@ PKG_UPDATED=0
 # они одинаково.
 PKGLOG=$(mktemp /tmp/byway-pkg.XXXXXX 2>/dev/null) || PKGLOG=/dev/null
 
+_sd=""
+_spin=""
+_keep_log=0
+cleanup() {
+    [ -z "$_spin" ] || kill "$_spin" 2>/dev/null || true
+    [ -z "$_sd" ] || rm -rf "$_sd"
+    [ "$_keep_log" = 1 ] || [ "$PKGLOG" = /dev/null ] || rm -f "$PKGLOG"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+pkg_step() {
+    linef "Загрузка — %s" "$*" >&2
+    # apk и opkg не сообщают общий размер. Индикатор не меняет
+    # код возврата менеджера и не выводит адреса частных репозиториев.
+    if [ -t 2 ]; then
+        ( while :; do
+            for _c in '|' / - '\'; do printf '\r%s ' "$_c" >&2; sleep 1; done
+          done ) &
+        _spin=$!
+    fi
+    _rc=0
+    "$@" >>"$PKGLOG" 2>&1 || _rc=$?
+    if [ -n "${_spin:-}" ]; then
+        kill "$_spin" 2>/dev/null || true
+        wait "$_spin" 2>/dev/null || true
+        _spin=""
+        printf '\r  \r' >&2
+    fi
+    [ "$_rc" = 0 ] || _keep_log=1
+    return "$_rc"
+}
+
 add_pkg() {
-    case "$PKG" in
-      apk)  [ "$PKG_UPDATED" = 1 ] || { apk update >"$PKGLOG" 2>&1; PKG_UPDATED=1; }
-            apk add "$@" >>"$PKGLOG" 2>&1 ;;
-      opkg) [ "$PKG_UPDATED" = 1 ] || { opkg update >"$PKGLOG" 2>&1; PKG_UPDATED=1; }
-            opkg install "$@" >>"$PKGLOG" 2>&1 ;;
-      *)    return 1 ;;
-    esac
+    [ -n "$PKG" ] || return 1
+    if [ "$PKG_UPDATED" != 1 ]; then
+        pkg_step "$PKG" update || true
+        PKG_UPDATED=1
+    fi
+    pkg_step "$PKG" "$PKG_ADD" "$@"
 }
 
 # Показать, на что жаловался пакетный менеджер. Зовётся только с пути отказа,
 # поэтому шумом не будет. Завершается `return 0` намеренно: без него grep без
 # совпадений уронил бы весь установщик под `set -e`.
 pkg_why() {
+    _keep_log=1
     [ -s "$PKGLOG" ] || return 0
     # Сначала строки, похожие на жалобу, и только если их нет -- хвост.
     # Ни того, ни другого по отдельности не хватает: apk кончает осмысленным
@@ -680,6 +689,24 @@ have_src() {
     [ -z "$_miss" ]
 }
 
+# Только файлы конкретного подписанного выпуска. Xray и main сюда не попадают.
+_mirror_warned=0
+release_dl() {
+    local _file="$1" _dest="$2" _time="$3" _url="$4" _host
+    dl "$_file (GitHub)" --max-time "$_time" -o "$_dest" "$_url" && return 0
+    [ "${NO_MIRROR:-0}" != 1 ] && [ "${BYWAY_NO_VERIFY:-0}" != 1 ] || return 1
+    for _host in dl.getbyway.ru cf.getbyway.ru; do
+        dl "$_file ($_host)" --max-time "$_time" -o "$_dest" \
+            "https://$_host/byway/releases/v$VER/$_file" && return 0
+    done
+    # Доступность raw.githubusercontent.com не гарантирует загрузку архива и подписи.
+    if [ -z "$GH" ] && [ "$_mirror_warned" = 0 ]; then
+        warn "GitHub и зеркала byway не отдали файл. Загрузка через сторонний сервис gh-proxy. Отключить зеркала можно с помощью NO_MIRROR=1."
+        _mirror_warned=1
+    fi
+    dl "$_file (gh-proxy)" --max-time "$_time" -o "$_dest" "$MIRROR/$_url"
+}
+
 fetch_src() {
     gh_ready
     # Причины различаем: «нечем качать» лечится одной командой, «не скачалось»
@@ -696,48 +723,40 @@ fetch_src() {
     # установка, он нужен до последнего шага. Без трапа каждый запуск
     # оставлял мегабайт в tmpfs навсегда -- это ОПЕРАТИВНАЯ ПАМЯТЬ роутера,
     # а не диск. На боевом 2026-09-07 набралось семь таких каталогов, 6.8 МБ.
-    trap 'rm -rf "$_sd"' EXIT INT TERM
     # Тег -- то, что обещано и на что рассчитан этот файл. Ветка нужна, пока
     # тега ещё нет, но уходить на неё можно ТОЛЬКО когда тега действительно
     # нет: различаем по коду ответа, а не по любому отказу curl. Иначе
     # оборванная сеть на теге молча уводила бы установку на непомеченную
     # ветку -- ровно то, чего README обещает не делать («ссылка ведёт на тег,
     # а не на ветку»).
-    _urls=$(gh "https://github.com/$REPO/archive/refs/tags/v$VER.tar.gz")
+    _url="https://github.com/$REPO/archive/refs/tags/v$VER.tar.gz"
     _tagged=1
-    if [ "$(http_code "$_urls")" = 404 ]; then
-        # 404 на теге отвечает и чужое зеркало: молча уходить на ветку без
-        # подписи нельзя. Разрабатываемая версия -- только по явному слову.
-        [ "${BYWAY_ALLOW_MAIN:-0}" = 1 ] || dief "выпуска v%s на GitHub нет — установка отменена; разрабатываемую версию без подписи ставит BYWAY_ALLOW_MAIN=1 в начале команды установки" "$VER"
+    if [ "${BYWAY_ALLOW_MAIN:-0}" = 1 ] && [ "$(http_code "$_url")" = 404 ]; then
         warnf "выпуска v%s ещё нет — взята разрабатываемая версия (main)" "$VER"
-        _urls=$(gh "https://github.com/$REPO/archive/refs/heads/main.tar.gz")
+        dl "byway main" --max-time 120 -o "$_sd/src.tgz" "https://github.com/$REPO/archive/refs/heads/main.tar.gz" || return 1
         _tagged=0
+    else
+        release_dl "byway-$VER.tar.gz" "$_sd/src.tgz" 120 "$_url" || return 1
     fi
-    for _u in $_urls; do
-        dl --max-time 120 -o "$_sd/src.tgz" "$_u" || continue
-        tar -xzf "$_sd/src.tgz" -C "$_sd" 2>/dev/null || continue
-        rm -f "$_sd/src.tgz"
-        # Ищем по файлу, который есть только у поставки, и берём его каталог:
-        # архив GitHub кладёт всё внутрь папки с именем тега.
-        _cf=$(find "$_sd" -maxdepth 3 -type f -name etc-config-byway 2>/dev/null | head -1)
-        [ -n "$_cf" ] || continue
-        SRC=$(dirname "$_cf")
-        have_src || continue
-        # Архив тега -- только с подписью выпуска: зеркало gh-proxy чужое.
-        if [ "$_tagged" = 1 ] && [ "${BYWAY_NO_VERIFY:-0}" != 1 ]; then
-            # 1 -- проверить нечем (нет usign, нет подписи): обход назвать
-            # можно. 2 -- подлинность опровергнута: обход не советовать.
-            _vr=0; verify_src "$SRC" "$_sd" || _vr=$?
-            case "$_vr" in
-              0) ;;
-              1) die "подпись выпуска проверить нечем — установка отменена; без проверки: BYWAY_NO_VERIFY=1 в начале команды установки" ;;
-              *) die "архив byway не совпал с подписанным выпуском — подменён или повреждён; установка отменена, повторить позже" ;;
-            esac
-        fi
-        [ "${BYWAY_NO_VERIFY:-0}" = 1 ] && warn "BYWAY_NO_VERIFY=1: подпись выпуска не проверяется"
-        return 0
-    done
-    return 1
+    tar -xzf "$_sd/src.tgz" -C "$_sd" 2>/dev/null || return 1
+    rm -f "$_sd/src.tgz"
+    _cf=$(find "$_sd" -maxdepth 3 -type f -name etc-config-byway 2>/dev/null | head -1)
+    [ -n "$_cf" ] || return 1
+    SRC=$(dirname "$_cf")
+    have_src || return 1
+    # Архив тега -- только с подписью выпуска: зеркало gh-proxy чужое.
+    if [ "$_tagged" = 1 ] && [ "${BYWAY_NO_VERIFY:-0}" != 1 ]; then
+        # 1 -- проверить нечем (нет usign, нет подписи): обход назвать
+        # можно. 2 -- подлинность опровергнута: обход не советовать.
+        _vr=0; verify_src "$SRC" "$_sd" || _vr=$?
+        case "$_vr" in
+          0) ;;
+          1) die "подпись выпуска проверить нечем — установка отменена; без проверки: BYWAY_NO_VERIFY=1 в начале команды установки" ;;
+          *) die "архив byway не совпал с подписанным выпуском — подменён или повреждён; установка отменена, повторить позже" ;;
+        esac
+    fi
+    [ "${BYWAY_NO_VERIFY:-0}" = 1 ] && warn "BYWAY_NO_VERIFY=1: подпись выпуска не проверяется"
+    return 0
 }
 
 # Подпись выпуска (с 0.3.0): SHA256SUMS и его подпись -- вложения выпуска,
@@ -745,8 +764,8 @@ fetch_src() {
 verify_src() {   # 1 -- корень распакованного архива, 2 -- рабочий каталог
     command -v usign >/dev/null 2>&1 || { warn "нет usign — подпись выпуска проверить нечем"; return 1; }
     _rel="https://github.com/$REPO/releases/download/v$VER"
-    dl --max-time 30 -o "$2/SHA256SUMS" "$(gh "$_rel/SHA256SUMS")" &&
-        dl --max-time 30 -o "$2/SHA256SUMS.sig" "$(gh "$_rel/SHA256SUMS.sig")" ||
+    release_dl "SHA256SUMS" "$2/SHA256SUMS" 30 "$_rel/SHA256SUMS" &&
+        release_dl "SHA256SUMS.sig" "$2/SHA256SUMS.sig" 30 "$_rel/SHA256SUMS.sig" ||
         { warn "у выпуска нет подписи (SHA256SUMS.sig) либо она не скачалась"; return 1; }
     printf 'untrusted comment: byway release key public key\n%s\n' "$BYWAY_PUBKEY" > "$2/key.pub"
     usign -V -q -m "$2/SHA256SUMS" -x "$2/SHA256SUMS.sig" -p "$2/key.pub" ||
@@ -801,6 +820,7 @@ if [ "$_src_local" = 1 ]; then
         _sd=$(mktemp -d /tmp/byway-verify.XXXXXX) || die "негде проверить подпись: нет места в /tmp"
         _vr=0; verify_src "$SRC" "$_sd" || _vr=$?
         rm -rf "$_sd"
+        _sd=""
         case "$_vr" in
           0) ;;
           1) die "подпись локальной поставки проверить нечем — установка отменена; своё дерево: BYWAY_LOCAL=1, без проверки: BYWAY_NO_VERIFY=1" ;;
@@ -941,24 +961,14 @@ xray_asset() {
     esac
 }
 
-# Номер последнего выпуска у XTLS. Две ветки, и разница между ними -- та самая,
-# на которой человек спотыкается:
-#
-#   stable -- `releases/latest` у GitHub, а он предвыпуски ПРОПУСКАЕТ. У XTLS
-#             предвыпуском помечено всё, что новее 26.3.27, поэтому «latest»
-#             отдаёт мартовский выпуск, хотя по-русски это слово значит
-#             «самый свежий». Именно на этом слове владелец и споткнулся на
-#             приёмке 2026-09-07: в меню оно означало ровно противоположное
-#             тому, что читается. Слова latest в вопросах больше нет.
-#   any    -- первый в списке всех выпусков, то есть действительно самый
-#             свежий, включая предвыпуски.
+# stable — последний стабильный выпуск, any — самый свежий, включая предвыпуски.
 xray_ver_top() {   # 1 -- stable | any
     if [ "$1" = stable ]; then
         _vu=https://api.github.com/repos/XTLS/Xray-core/releases/latest
     else
         _vu="https://api.github.com/repos/XTLS/Xray-core/releases?per_page=1"
     fi
-    dl --max-time 25 "$(gh "$_vu")" |
+    dl "Xray-core (API)" --max-time 25 "$(gh "$_vu")" |
         sed -n 's/.*"tag_name"[^"]*"v\([^"]*\)".*/\1/p' | head -1
 }
 
@@ -1010,16 +1020,16 @@ xray_from_github() {
     # после сверки суммы (fs.protected_regular на OpenWrt выключен).
     _zd=$(mktemp -d /tmp/byway-xray.XXXXXX) || return 1
     _z=$_zd/xray.zip
-    sayf "установка Xray-core %s (%s)" "$_ver" "$_as"
+    sayf "загрузка Xray-core %s (%s)" "$_ver" "$_as"
     _zu="https://github.com/XTLS/Xray-core/releases/download/v$_ver/Xray-$_as.zip"
-    dl --max-time 300 -o "$_z" "$(gh "$_zu")" ||
+    dl "Xray-$_as.zip" --max-time 300 -o "$_z" "$(gh "$_zu")" ||
         { warn "не скачался"; rm -rf "$_zd"; return 1; }
     # Сверка с SHA2-256 из .dgst того же выпуска: от битой загрузки и от
     # посредника, отдавшего не то, -- а зеркало gh-proxy здесь ЧУЖОЕ. Не
     # подпись: .dgst лежит рядом с архивом. Нет sha256sum -- архив не ставим,
     # берётся ядро из пакетов OpenWrt (так же отказывает byway engine).
     if command -v sha256sum >/dev/null 2>&1; then
-        _zw=$(dl --max-time 30 "$(gh "$_zu.dgst")" |
+        _zw=$(dl "Xray-$_as.zip.dgst" --max-time 30 "$(gh "$_zu.dgst")" |
               sed -n 's/^SHA2-256= *\([0-9a-f]\{64\}\).*/\1/p' | head -1)
         _zg=$(sha256sum "$_z" 2>/dev/null | cut -d' ' -f1)
         if [ -z "$_zw" ]; then
@@ -1237,6 +1247,47 @@ put() {  # $1 откуда, $2 куда, $3 права
     rm -f "$2.new" 2>/dev/null || true
     dief "не удалось записать %s — проверить место на флеше и права" "$2"
 }
+# Копия прежней версии для отката (byway update --rollback). Её делает
+# cmd_update новой версии; обновление с 0.2.4 идёт под СТАРЫМ cmd_update,
+# который целиком копию не делал, -- и первый запуск движка в ujail
+# оставался без отката. Копию обновляем, когда она не та, что стоит: сверяем
+# номер версии из byway. Свежесть по времени обманывала — две установки
+# подряд оставляли prev.tgz от прошлой версии, и --rollback возвращал то же
+# самое, что уже стоит (аудит 0.4.3, В7). Список -- как у up_snapshot
+# (uc/update.uc), править парой.
+# Копия -- ~200 КБ во флеш ДО проверки места ниже: на почти полном флеше она
+# съедала остаток (Ф9, п3-46). Меньше 3 МБ -- без копии, словами.
+_pf=$(df -k /etc 2>/dev/null | awk 'NR==2 { print $4 }')
+if [ "$WAS_INSTALLED" = 1 ] && [ "${_pf:-0}" -lt 3072 ]; then
+    warn "на флеше меньше 3 МБ — копия для отката (byway update --rollback) не сделана"
+elif [ "$WAS_INSTALLED" = 1 ]; then
+    _cur=$OLD_NUM
+    _prev=""
+    [ -f /etc/byway/prev.tgz.ver ] && _prev=$(cat /etc/byway/prev.tgz.ver 2>/dev/null)
+    # При повторе той же поставки оставляем точку отката. Обновление
+    # через byway update уже сохранило копию, включая --force.
+    if [ ! -s /etc/byway/prev.tgz ] || { [ "$_prev" != "$_cur" ] &&
+       ! { cmp -s "$SRC/byway" /usr/local/bin/byway &&
+           cmp -s "$SRC/etc-init.d-byway" /etc/init.d/byway &&
+           cmp -s "$SRC/uninstall.sh" /usr/local/bin/byway-uninstall; }; }; then
+        _us=""
+        for _uf in /usr/local/bin/byway /etc/init.d/byway /usr/local/bin/byway-uninstall \
+                   /www/luci-static/resources/view/byway /www/luci-static/resources/byway \
+                   /usr/share/luci/menu.d/luci-app-byway.json \
+                   /usr/share/rpcd/acl.d/luci-app-byway.json /etc/byway/lang; do
+            [ -e "$_uf" ] && _us="$_us ${_uf#/}"
+        done
+        # shellcheck disable=SC2086
+        if tar czf /etc/byway/prev.tgz.new -C / $_us 2>/dev/null && [ -s /etc/byway/prev.tgz.new ] &&
+           mv /etc/byway/prev.tgz.new /etc/byway/prev.tgz; then
+            chmod 600 /etc/byway/prev.tgz
+            printf '%s\n' "$_cur" > /etc/byway/prev.tgz.ver
+            chmod 600 /etc/byway/prev.tgz.ver 2>/dev/null || true
+        else
+            rm -f /etc/byway/prev.tgz.new 2>/dev/null || true
+        fi
+    fi
+fi
 put "$SRC/byway" /usr/local/bin/byway 755
 # Сумма выложенного файла -- сразу после программы, до остальных put: обрыв
 # на следующем шаге раньше оставлял сумму ПРЕЖНЕЙ версии, и автообновление
@@ -1458,7 +1509,7 @@ if [ "$PANEL" = 1 ]; then
     # Знак: плоское начертание идёт значком вкладки (шестнадцать пикселей --
     # грани там превращаются в грязь), обычное лежит рядом на будущее.
     for _g in logo-flat.svg logo.svg; do
-        [ ! -f "$SRC/$_g" ] || put "$SRC/$_g" "/www/luci-static/resources/byway/$_g" 644
+        [ ! -f "$SRC/logo/$_g" ] || put "$SRC/logo/$_g" "/www/luci-static/resources/byway/$_g" 644
     done
     [ ! -f "$SRC/luci/menu.json" ] || put "$SRC/luci/menu.json" /usr/share/luci/menu.d/luci-app-byway.json 644
     [ ! -f "$SRC/luci/acl.json" ] || put "$SRC/luci/acl.json" /usr/share/rpcd/acl.d/luci-app-byway.json 644

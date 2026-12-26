@@ -2,7 +2,7 @@
 // и `run -test`, probe -- одно соединение через ноду. Боевой конфиг, nft и
 // dnsmasq не трогаются -- можно на работающем роутере.
 
-const PR_CHECK = '/var/run/byway-check.json';
+const PR_CHECK = getenv('BW_CHECK');
 const PR_CFG = '/var/run/byway-probe.json';
 const PR_LOG = '/var/run/byway-probe.log';
 const PR_OUT = '/var/run/byway-probe.out';

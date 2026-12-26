@@ -19,12 +19,11 @@ fakeip      НЕ выдаётся на %s\n	fakeip      NOT issued for %s\n
 ПРИНЯТ\n	ACCEPTED\n
 ОТВЕРГНУТ\n	REJECTED\n
 \n  всего в учёте %s доменов из %s в списке\n	\n  %s domains counted, out of %s in the list\n
-service\twarn\tзапускается\n	service\twarn\tstarting\n
 service\tok\tработает\n	service\tok\trunning\n
 service\tfail\tне запущена\n	service\tfail\tnot running\n
-vpn\tfail\tпроверять нечем\n	vpn\tfail\tnothing to check\n
-tunnel\tfail\tпроверять нечем\n	tunnel\tfail\tnothing to check\n
-dns\tfail\tпроверять нечем\n	dns\tfail\tnothing to check\n
+vpn\twarn\tпроверка недоступна\n	vpn\twarn\tcheck unavailable\n
+tunnel\twarn\tпроверка недоступна\n	tunnel\twarn\tcheck unavailable\n
+dns\twarn\tпроверка недоступна\n	dns\twarn\tcheck unavailable\n
 vpn\tfail\tссылка не разобрана\n	vpn\tfail\tlink not parsed\n
 vpn\tok\t%s мс\n	vpn\tok\t%s ms\n
 vpn\twarn\t%s мс, медленно\n	vpn\twarn\t%s ms, slow\n
@@ -99,7 +98,7 @@ allowInsecure=1: проверка сертификата сервера откл
 security=%s не поддержан	security=%s is not supported
 flow=%s с транспортом %s не работает: Xray-core примет конфиг и сломается в бою	flow=%s does not work with transport %s: Xray-core will accept the config and break in use
 mux отключён: он не сочетается с flow=%s (Vision делит поток сам)	mux off: it does not go together with flow=%s (Vision splits the stream itself)
-mux отключён: у транспорта %s своё мультиплексирование, второй слой поверх только вредит	mux off: transport %s multiplexes on its own, a second layer on top only hurts
+Для транспорта %s byway отключил настройку Mux. Транспорт сам объединяет соединения.	byway disabled the Mux setting for %s. This transport multiplexes connections itself.
 выбран автовыбор, но ни одного ключа не добавлено	auto-select is on, but no keys were added
 ни один ключ не разобрался	none of the keys could be parsed
 неизвестный пресет: %s	unknown preset: %s
@@ -417,6 +416,8 @@ VPN для программ на роутере (router_via_vpn) включён,
 режим «всё через VPN», а эти сети идут мимо него целиком:%s	"everything through the VPN" mode, yet these networks bypass it entirely:%s
 в таблице маршрутизации %s нет маршрута local default	routing table %s has no local default route
 движок старый: транспорт httpupgrade он может не знать, и тогда конфиг соберётся, а туннель не встанет	the engine is old: it may not know the httpupgrade transport, and then the config builds but the tunnel never comes up
+Для выбранного режима XHTTP или параметра extra нужен Xray-core 24.11.11 или новее.	The selected XHTTP mode or the extra parameter requires Xray-core 24.11.11 or later.
+Для режима XHTTP stream-one нужен Xray-core 24.11.30 или новее.	XHTTP stream-one requires Xray-core 24.11.30 or later.
 движку %s транспорт xhttp неизвестен (нужен Xray-core 1.8.24 или новее) — обновить: byway core tested, либо взять ключ на ws	engine %s does not know the xhttp transport (Xray-core 1.8.24 or newer is needed) — update: byway core tested, or use a ws key
   пинов в /etc/hosts перебивают записи списка: %s	  /etc/hosts pins override list entries: %s
   и запрет «не пускать мимо VPN» их не закроет: пин старше address=/домен/	  and the "no traffic outside the VPN" block will not cover them either: a pin outranks address=/domain/
@@ -1052,7 +1053,7 @@ reserved в ключе wireguard -- три числа от 0 до 255: %s	reserv
 без него туннель не встанет, а byway health скажет «связь с VPN не отвечает» — проверить WAN: ifstatus wan, ip route	without it the tunnel will not come up, and byway health will say "no connection to the VPN" -- check the WAN: ifstatus wan, ip route
 в выгрузке нет строки «конец выгрузки» — файл мог обрезаться; принято то, что есть	the export has no "end of export" line -- the file may be truncated; what is there has been accepted
 в ссылке пароль без логина: прокси его не примет, пароль отброшен	the link has a password without a login: the proxy will not accept it, the password is dropped
-выгрузка короче, чем записано в конце (%s: %s из %s) — принято частично	the export is shorter than its tail says (%s: %s of %s) -- accepted partially
+число записей в разделе %s не совпало с выгрузкой (%s из %s) — импорт отменён	entry count mismatch in %s (%s of %s) — import cancelled
 движку не хватает памяти, чтобы запуститься: %s — путь верный; поднять предел или освободить память (byway set xray_memlimit)	the core does not have enough memory to start: %s -- the path is correct; raise the limit or free memory (byway set xray_memlimit)
 импорт уже идёт	An import is already running
 ключ https:// не поддержан: Xray-core не умеет TLS до HTTP-прокси; нужен http:// или свой outbound	the https:// key is not supported: Xray-core cannot do TLS to an HTTP proxy; use http:// or a custom outbound
@@ -1110,3 +1111,4 @@ reserved в ключе wireguard -- три числа от 0 до 255: %s	reserv
 часы роутера показывают %s, а файлы byway записаны раньше — часы убежали вперёд: сертификаты «ещё не действуют», и связь выглядит как отказ сети; включить NTP (Система → Время) или выставить время	the router clock shows %s while the byway files were written earlier -- the clock has run ahead: certificates are "not yet valid" and connectivity looks like a network failure; enable NTP (System → Time) or set the time
 часы убежали вперёд: сертификаты «ещё не действуют», и связь выглядит как отказ сети. Включить NTP (Система → Время в LuCI) или выставить время	the clock has run ahead: certificates are "not yet valid" and connectivity looks like a network failure. Enable NTP (System → Time in LuCI) or set the time
 черновик конфига %s пуст — нет места в /tmp	config draft %s is empty -- no room in /tmp
+Проверка ключа	Key check

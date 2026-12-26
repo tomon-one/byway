@@ -41,7 +41,8 @@ function mg_path(kind, soft) {
 	for (let r in rts) push(src, routes + '/' + r + '.lst');
 	for (let p in pre) push(src, presets + '/' + p + (dom ? '.lst' : '.sub'));
 
-	let sig = [ join(' ', pre) + '|' + join(' ', rts) ], newest = 0;
+	// Версия формата исключает кэш 0.4.3, где domain: снимался и с подсетей.
+	let sig = [ '2', join(' ', pre) + '|' + join(' ', rts) ], newest = 0;
 	for (let f in src) {
 		let s = fs.stat(f);
 		if (!s) continue;
@@ -95,7 +96,8 @@ function mg_path(kind, soft) {
 	              // «domain:a.com» -- одно и то же, а в правиле были две
 	              // (аудит 0.4.3). Семантика от снятия не меняется: префикс
 	              // вернётся при записи конфига.
-	              'sed -e "s/^[[:space:]]*//" -e "s/[[:space:]]*$//" -e "s/^domain://" | sort -u > "$1.s" && mv "$1.s" "$2"',
+	              'sed -e "s/^[[:space:]]*//" -e "s/[[:space:]]*$//"' +
+	              (dom ? ' -e "s/^domain://"' : '') + ' | sort -u > "$1.s" && mv "$1.s" "$2"',
 	              'sh', tmp, out ], true);
 	fs.unlink(tmp);
 	if (r.code != 0) { fs.unlink(tmp + '.s'); return mg_bad(soft); }

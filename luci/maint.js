@@ -44,8 +44,6 @@ return view.extend({
 	load: function () {
 		return Promise.all([
 			uci.load('byway'),
-			bwui.run([ 'status' ]),
-			fs.read('/etc/byway/health.log').catch(function () { return ''; }),
 			/* Право на ключ -- группа luci-app-byway-key (пакет byway_key):
 			   без неё выгрузка и приём -- только без ключа (н1-11). */
 			L.resolveDefault(uci.load('byway_key'), null).then(function (r) { return r != null; })
@@ -54,7 +52,7 @@ return view.extend({
 
 	render: function (data) {
 		var impBtn = null;   /* кнопка приёма -- нужна после отрисовки */
-		var HASKEY = !!data[3];
+		var HASKEY = !!data[1];
 		setTitle();
 		bwui.afterApply(_('Настройки не приняты — работают прежние.'));
 
@@ -94,7 +92,8 @@ return view.extend({
 		ss = block('state', '_full', _('Полное состояние'));
 
 		o = ss.option(form.DummyValue, '_status', _('Сводка'));
-		o.cfgvalue = function () { return bwui.table(data[1] || ''); };
+		var statusBox = bwui.table(_('загружается…'));
+		o.cfgvalue = function () { return statusBox; };
 
 		/* doctor и report укладываются в секунды -- прямым вызовом. */
 		var diagMsg = bwui.output('');
@@ -128,29 +127,25 @@ return view.extend({
 
 		/* Журнал копится месяцами (до 200 строк): целиком он занимал всю
 		   вкладку. На странице -- хвост, полный -- в окне поверх. */
-		var hlog = (data[2] || '').trim().split('\n').filter(function (l) { return l; }).reverse();
+		var hlog = [];
+		var logBox = bwui.table(_('загружается…'));
 
 		o = ss.option(form.DummyValue, '_hlog', _('Записи'));
-		o.cfgvalue = function () {
-			return bwui.table(hlog.slice(0, 10).join('\n') ||
-				_('пока пусто — значит ничего не менялось'));
-		};
+		o.cfgvalue = function () { return logBox; };
 
-		if (hlog.length > 10) {
-			o = ss.option(form.Button, '_hlogall', _('Весь журнал'));
-			o.inputstyle = 'action';
-			o.inputtitle = _('Открыть весь журнал');
-			o.onclick = function () {
-				ui.showModal(_('Журнал состояния'), [
-					E('pre', {
-						'style': 'white-space:pre;font-size:90%;max-height:70vh;overflow:auto;margin:0'
-					}, [ hlog.join('\n') ]),
-					E('div', { 'class': 'right' }, [
-						E('button', { 'class': 'btn', 'click': ui.hideModal }, [ _('Закрыть') ])
-					])
-				]);
-			};
-		}
+		o = ss.option(form.Button, '_hlogall', _('Весь журнал'));
+		o.inputstyle = 'action';
+		o.inputtitle = _('Открыть весь журнал');
+		o.onclick = function () {
+			ui.showModal(_('Журнал состояния'), [
+				E('pre', {
+					'style': 'white-space:pre;font-size:90%;max-height:70vh;overflow:auto;margin:0'
+				}, [ hlog.join('\n') || _('Нет записей для показа.') ]),
+				E('div', { 'class': 'right' }, [
+					E('button', { 'class': 'btn', 'click': ui.hideModal }, [ _('Закрыть') ])
+				])
+			]);
+		};
 
 		o = ss.option(form.Button, '_logclear', _('Очистить'));
 		o.inputstyle = 'negative';
@@ -450,6 +445,18 @@ return view.extend({
 		   если тема поменяет разметку -- кнопка просто останется видна, как
 		   была. Отказ здесь не должен ронять вкладку. */
 		return m.render().then(function (node) {
+			/* Сводка и журнал могут задержать RPC. Показать форму до ответа. */
+			setTimeout(function () {
+				bwui.run([ 'status' ]).then(function (out) {
+					bwui.say(statusBox, out.trim() || _('Сводка недоступна. Обновите страницу позже.'));
+				});
+				fs.read('/etc/byway/health.log').then(function (out) {
+					hlog = (out || '').trim().split('\n').filter(Boolean).reverse();
+					bwui.say(logBox, hlog.slice(0, 10).join('\n') || _('пока пусто — значит ничего не менялось'));
+				}).catch(function () {
+					bwui.say(logBox, _('Журнал недоступен.'));
+				});
+			}, 0);
 			try {
 				var ui = impIn.getUIElement('main');
 				var btn = impBtn.map.findElement('[data-name="_take"]') ||

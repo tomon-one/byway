@@ -226,10 +226,7 @@ return view.extend({
 		};
 
 		o = ds.option(form.Value, 'ip', _('Адрес'));
-		/* cidr4, а не ip4addr: сборка принимает и адрес, и подсеть (/28),
-		   а вкладка с подсетью, заведённой из консоли, не сохранялась
-		   (аудит 0.4.3). */
-		o.datatype = 'cidr4';
+		o.datatype = 'or(ip4addr(1),cidr4)';
 		o.placeholder = '192.168.1.50';
 
 		o = ds.option(form.ListValue, 'mode', _('Режим'));

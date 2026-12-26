@@ -254,14 +254,34 @@ function sb_inside(url) {
 // всем в /proc/*/cmdline) -> ключи построчно. Подписки обычно base64:
 // раскодирует ucode; не раскодированное отдаётся как есть -- панель
 // раскодирует сама, если в ответе нет «://».
-// Адрес подписки для `byway sub` без довода: панель, меню и `byway key sub`
+// Адрес подписки для `byway sub` без довода: меню и `byway key sub`
 // кладут его сюда, а не в аргументы -- те видны всем в /proc/*/cmdline (н1-12).
 // /var/run -- каталог root: движок от byway подложить файл не может.
 const PS_SUB_FILE = '/var/run/byway-sub.url';
 
+function sb_keys(raw) {
+	let keys = [], bad = 0;
+	for (let l in split(raw, '\n')) {
+		l = trim(l);
+		// BOM в начале подписки: панель ключ брала, консоль теряла (Ф9, п4-68).
+		if (substr(l, 0, 3) == '\xef\xbb\xbf') l = substr(l, 3);
+		// Схема -- без учёта регистра: «VLESS://» клиенты пишут, и разбор его
+		// берёт; список схем -- тот же, что в keys.uc (включая http).
+		let m = match(l, /^([A-Za-z0-9+.-]+):\/\//);
+		if (!m || index([ 'vless', 'vmess', 'trojan', 'ss', 'socks', 'hysteria2', 'hy2', 'wireguard', 'wg', 'http' ], lc(m[1])) < 0) continue;
+		if (parse_key(l, '', '').fatal) { bad++; continue; }
+		push(keys, l);
+	}
+	return { valid: keys, bad: bad };
+}
+
 function cmd_sub() {
 	let url = getenv('BW_SUB_URL') ?? '';
-	if (url === '') { url = trim(fs.readfile(PS_SUB_FILE) ?? ''); fs.unlink(PS_SUB_FILE); }
+	let file = getenv('BW_SUB_FILE');
+	if (url === '') {
+		url = trim(fs.readfile(file ?? PS_SUB_FILE) ?? '');
+		fs.unlink(file ?? PS_SUB_FILE);
+	}
 	if (url === '') die('byway sub <адрес подписки>');
 	// Открытый HTTP правится на лету: подложенный ключ выиграл бы по задержке.
 	if (substr(url, 0, 7) == 'http://')
@@ -317,5 +337,10 @@ function cmd_sub() {
 	// Чужой ответ -- в терминал без управляющих знаков, кроме перевода строки и
 	// табуляции: CSI и OSC из тела подписки исполнял терминал (Ф9, п2-30, прогон 5).
 	raw = replace(raw, /[\x01-\x08\x0b-\x0c\x0e-\x1f\x7f]/g, '');
+	if (file != null) {
+		let parsed = sb_keys(raw);
+		if (!length(parsed.valid)) die('ключей в подписке не нашлось — настройки не изменены');
+		raw = join('\n', parsed.valid);
+	}
 	print(raw, '\n');
 }
